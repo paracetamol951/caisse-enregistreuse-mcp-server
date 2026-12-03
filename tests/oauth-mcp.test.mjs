@@ -663,6 +663,26 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         mailboxResponses.set('sendMailboxMessage', { ...terminal, approval_required: false, status: 'declined' });
         const declined = await toolsCall('mailbox_request_send', sendInput);
         assert.deepEqual((await declined.json()).result.structuredContent, { ...terminal, approval_required: false, status: 'declined' });
+        workerStatus = 403;
+        const licenceRefusal = { success: false, error_code: 'paid_licence_required', result: 'Raw backend detail' };
+        for (const [name, , , worker, input] of mailboxCases.slice(-2)) {
+            mailboxResponses.set(worker, licenceRefusal);
+            const refusal = (await (await toolsCall(name, input)).json()).result;
+            assert.equal(refusal.isError, true);
+            assert.deepEqual(refusal.structuredContent, { code: 'paid_licence_required' });
+            assert.match(refusal.content[0].text, /active paid licence/);
+            assert.doesNotMatch(refusal.content[0].text, /Raw backend detail/);
+            assert.equal(refusal._meta?.['mcp/www_authenticate'], undefined);
+        }
+        workerStatus = 200;
+        const quotaFailure = { ...terminal, approval_required: false, status: 'failed', error_code: 'email_quota', message_id: 14 };
+        mailboxResponses.set('sendMailboxMessage', quotaFailure);
+        const quotaResult = (await (await toolsCall('mailbox_request_send', sendInput)).json()).result;
+        assert.equal(quotaResult.isError, true);
+        assert.deepEqual(quotaResult.structuredContent, quotaFailure);
+        assert.match(quotaResult.content[0].text, /email quota.*was not sent/);
+        mailboxResponses.set('sendMailboxMessage', { ...terminal, approval_required: false, status: 'failed' });
+        assert.equal((await (await toolsCall('mailbox_request_send', sendInput)).json()).result.isError, true);
         workerStatus = 401;
         const revoked = await toolsCall('data_list_clients', {});
         const revokedResult = (await revoked.json()).result;

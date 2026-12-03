@@ -107,6 +107,7 @@ const approvalResponse = z.object({
     expires_at: count,
     approval_url: z.string().optional(),
     message_id: id.optional(),
+    error_code: z.literal('email_quota').optional(),
 });
 type Approval = z.infer<typeof approvalResponse>;
 
@@ -278,6 +279,12 @@ export function registerKashMailboxTools(register: RegisterMailboxTool, issuer: 
                     text += ' [Review in Kash](' + url.href + ')';
                 } else if (approval.approval_url) {
                     throw new Error('Unexpected Kash mailbox approval link');
+                }
+                if (approval.status === 'failed' || approval.status === 'unknown') {
+                    if (approval.status === 'failed' && approval.error_code === 'email_quota') {
+                        text = 'The shop has reached its email quota. This email was not sent.';
+                    }
+                    return { isError: true, content: [{ type: 'text', text }], structuredContent: approval };
                 }
             } else if (name === 'mailbox_open_attachment') {
                 const item = projected.attachment as { id: number; box: string; available: boolean; open_url: string | null };

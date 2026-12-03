@@ -156,6 +156,8 @@ function toolError(text: string, authentication?: string): CallToolResult {
     };
 }
 
+class KashMailboxLicenceRequired extends Error {}
+
 export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthToolOptions): void {
     const { grant, issuer, serviceToken, challenge } = options;
     const adapter = {
@@ -243,6 +245,12 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
                             });
                             const response = saleWrite ? await request.catch(() => null) : await request;
                             if (!response) return saleWriteError('network_outcome_unknown');
+                            if (policy.scope === 'mailbox.send' && response.status === 403) {
+                                const refusal = await response.json().catch(() => null) as { error_code?: unknown } | null;
+                                if (refusal?.error_code === 'paid_licence_required') {
+                                    throw new KashMailboxLicenceRequired('Sending emails through the Kash API requires an active paid licence.');
+                                }
+                            }
                             if (saleWrite && response.status !== 401 && response.status !== 403) {
                                 return saleWorkerResponse(response, policy.worker === 'cancelSale');
                             }
@@ -251,6 +259,9 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
                         },
                     }, () => handler(saleWrite ? args : input, {}));
                 } catch (error) {
+                    if (error instanceof KashMailboxLicenceRequired) {
+                        return { ...toolError(error.message), structuredContent: { code: 'paid_licence_required' } };
+                    }
                     if (error instanceof KashReadError) {
                         if (error.status === 401) {
                             return toolError('Reconnect your Kash account to use this tool.', challenge(required, 'invalid_token'));
