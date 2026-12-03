@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z, ZodTypeAny } from 'zod';
-import { get, postSaleForm, saleWriteError } from '../support/http.js';
+import { get, postSaleForm, saleCancellationOutput, saleWriteError } from '../support/http.js';
 import { t } from '../i18n/index.js';
 import { resolveAuth, type Ctx } from '../context.js';
 
@@ -281,4 +281,50 @@ export function registerSalesTools(server: McpServer | any) {
             return submitSale('/workers/editOrder.php', body, input);
         }
     );
+
+    const draftOrderShape = {
+        orderID: z.number().int().positive().safe().describe('ID of the unvalidated order.'),
+        idempotencyKey: saleIdempotencyKey,
+    };
+    const draftActions = [
+        { tool: 'order_delete_draft', locale: 'deleteDraft', action: 'delete', inputSchema: draftOrderShape },
+        { tool: 'order_remove_draft_line', locale: 'removeDraftLine', action: 'remove_line', inputSchema: {
+            ...draftOrderShape,
+            articleID: z.number().int().positive().safe().describe('Line ID from articles[].id in order_detail.'),
+        } },
+    ] as const;
+    for (const { tool, locale, action, inputSchema } of draftActions) {
+        server.registerTool(tool, {
+            title: t('tools.order.' + locale + '.title'),
+            description: t('tools.order.' + locale + '.description'),
+            inputSchema,
+            annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+        }, (input: InferFromShape<typeof draftOrderShape> & { articleID?: number }, ctx: Ctx) => {
+            const { shopId, apiKey } = resolveAuth(undefined, ctx);
+            const { idempotencyKey, orderID, articleID } = input;
+            return postSaleForm('/workers/orderDraft.php', {
+                shopID: shopId, key: apiKey, action, orderID,
+                ...(action === 'remove_line' ? { articleID } : {}),
+            }, idempotencyKey);
+        });
+    }
+
+    const cancellationShape = {
+        orderID: z.number().int().positive().safe().describe('ID of the original validated sale. Read order_detail to verify the sale before requesting confirmation.'),
+        idcaisse: z.number().int().positive().safe().optional()
+            .describe('Open Kash cash register ID. When omitted, Kash uses the open original register or the only open register for a sale without a physical register.'),
+        confirm: z.literal(true).describe('Set to true only after the user explicitly confirms cancellation of this exact sale.'),
+        idempotencyKey: saleIdempotencyKey,
+    };
+    server.registerTool('order_cancel_validated', {
+        title: t('tools.order.cancelValidated.title'),
+        description: t('tools.order.cancelValidated.description'),
+        inputSchema: cancellationShape,
+        outputSchema: saleCancellationOutput,
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    }, (input: InferFromShape<typeof cancellationShape>, ctx: Ctx) => {
+        const { shopId, apiKey } = resolveAuth(undefined, ctx);
+        const { idempotencyKey, orderID, idcaisse } = input;
+        return postSaleForm('/workers/cancelSale.php', { shopID: shopId, key: apiKey, orderID, idcaisse, confirm: '1' }, idempotencyKey);
+    });
 }

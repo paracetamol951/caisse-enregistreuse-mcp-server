@@ -44,8 +44,12 @@ Free items with department → department VAT applies.
 ## Order State Transitions
 Create the order once with order_create. Use order_edit on its orderID to validate an unpaid invoice or record each subsequent payment. A partial payment can leave a balance due.
 
+To cancel a draft, use order_delete_draft. To cancel a validated sale, first read it with order_detail and get explicit confirmation of that exact sale. Call order_cancel_validated with its orderID, confirm set to true and a saved idempotencyKey. Specify an open idcaisse when Kash requests one and use a new key when changing the arguments.
+
+On success, report the original orderID, the linked reversalOrderID, the credit note number, the signed reversal total and any payments reversed in Kash. No funds are transferred by the tool. A sale_requires_register response means the cancellation was not recorded and needs the cash-register workflow. If Kash returns sale_already_cancelled, report the linked document and stop. If it reports an unresolved outcome, check the original and the linked documents before taking further action.
+
 ## Sale Retries
-Before order_create or order_edit, save a client-generated idempotencyKey such as a UUID, together with the complete arguments. After a timeout or unknown outcome, retry with the same key and arguments in the same shop and transport. For OAuth, keep the same OAuth client and Kash profile. Use a distinct key for each operation, including each partial payment.
+Before a sale write, save a client-generated idempotencyKey such as a UUID, together with the complete arguments. After a timeout or unknown outcome, retry with the same key and arguments in the same shop and transport. For OAuth, keep the same OAuth client and Kash profile. Use a distinct key for each operation, including each partial payment.
 
 A successful replay returns replayed: true. Use orderID when available to check the order and its payments after an unresolved result. If Kash reports a conflict, compare with the original operation before proceeding. If Kash reports idempotency_unavailable, the attempt did not start and you can retry with the same key and arguments.
 

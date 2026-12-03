@@ -56,6 +56,8 @@ The tool list below describes the local STDIO server. The hosted HTTP connector 
 
 `order_create` saves an unpaid quote when `payment` is omitted or `0`. For `order_edit`, use `-2` for a pending quote, `-1` to validate an unpaid invoice, or `0` to edit without collecting. A positive ID from `data_list_payments_modes` records a payment. Set `paymentAmount` to the amount actually collected for a partial payment, such as `"12.50"`. Omission with a positive mode uses the worker's default amount. An explicit zero with a positive mode is rejected by both tools.
 
+Use `order_cancel_validated` after the user confirms cancellation of the exact sale shown by `order_detail`. Send its `orderID`, `confirm: true`, a stable `idempotencyKey` and an open `idcaisse` if Kash requires one. The result gives the original and linked credit note IDs, the credit note number, the signed invoice total and the payments reversed in Kash. Terminal and provider refunds use the cash-register workflow.
+
 The tools return `orderID` when Kash provides it and `replayed: true` when the PHP journal returns a saved result. Failures set `isError` and provide a structured `code` for the recovery cases below.
 
 | Code | Recovery |
@@ -109,7 +111,7 @@ Retrieve any reference data from your shop:
 |---|---|
 | **Account** | `account.list`, `account.create` |
 | **Auth** | `auth.request.otp`, `auth.login.with_otp`, `auth.logout` |
-| **Sales** | `order_create`, `order_edit`, `order_detail`, `data_list_orders`, `data_list_pending_orders` |
+| **Sales** | `order_create`, `order_edit`, `order_detail`, `data_list_orders`, `data_list_pending_orders`, `order_delete_draft`, `order_remove_draft_line`, `order_cancel_validated` |
 | **Reports** | `report.get` |
 | **Items** | `plu_add`, `plu_edit`, `plu_delete`, `data.list.products` |
 | **Departments** | `dept_add`, `dept_edit`, `dept_delete`, `data.list.departments` |

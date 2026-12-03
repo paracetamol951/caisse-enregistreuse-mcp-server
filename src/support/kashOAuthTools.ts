@@ -70,6 +70,9 @@ const toolPolicies: Record<string, Policy> = {
     data_list_pending_orders: read('sales.read', 'getPending'),
     order_create: write('sales.write', 'webapp', true),
     order_edit: write('sales.write', 'editOrder', true),
+    order_delete_draft: write('sales.write', 'orderDraft', true),
+    order_remove_draft_line: write('sales.write', 'orderDraft', true),
+    order_cancel_validated: write('sales.write', 'cancelSale', true),
     report_get: read('reports.read', 'getSales'),
     account_show_infos: read('settings.read', 'getShopInfos', 'POST'),
     data_list_users: read('settings.read', 'getUsers'),
@@ -104,7 +107,8 @@ export function kashOAuthToolScopes(name: string, args?: unknown): Scope[] {
     if (name === invoiceDocumentsToolName) return [invoiceDocumentsScope];
     if (!Object.hasOwn(toolPolicies, name)) return [];
     const { scope } = toolPolicies[name];
-    return scope === 'sales.write' && saleAddsInlineClient(args) ? [scope, 'customers.write'] : [scope];
+    return (name === 'order_create' || name === 'order_edit') && saleAddsInlineClient(args)
+        ? [scope, 'customers.write'] : [scope];
 }
 
 export type KashOAuthGrant = {
@@ -169,7 +173,7 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
             if (name === 'account_edit') {
                 for (const field of restrictedShopFields) delete schema[field];
             }
-            if (saleWrite) {
+            if (name === 'order_create' || name === 'order_edit') {
                 delete schema.idUser;
                 const items = z.array(oauthSalesItem).max(150);
                 schema.items = (name === 'order_create' ? items.min(1) : items.optional())
@@ -240,7 +244,7 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
                             const response = saleWrite ? await request.catch(() => null) : await request;
                             if (!response) return saleWriteError('network_outcome_unknown');
                             if (saleWrite && response.status !== 401 && response.status !== 403) {
-                                return saleWorkerResponse(response);
+                                return saleWorkerResponse(response, policy.worker === 'cancelSale');
                             }
                             const textOutput = name === 'report_get' || input.format === 'csv' || input.format === 'html';
                             return workerResponse(response, textOutput, name === 'data_list_orders');

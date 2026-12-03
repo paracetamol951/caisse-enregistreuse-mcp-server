@@ -165,6 +165,19 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             if (target.pathname === '/workers/webapp.php' || target.pathname === '/workers/editOrder.php') {
                 return saleReply ? saleReply() : Response.json({ result: 'ok', orderID: 456 }, { status: workerStatus });
             }
+            if (target.pathname === '/workers/orderDraft.php') {
+                if (saleReply) return saleReply();
+                const articleID = parameters.get('articleID');
+                return Response.json({ success: true, result: 'ok', orderID: 456, ...(articleID ? { articleID: Number(articleID) } : {}) });
+            }
+            if (target.pathname === '/workers/cancelSale.php') {
+                if (saleReply) return saleReply();
+                return Response.json({
+                    success: true, result: 'ok', status: 'cancelled', orderID: 456, reversalOrderID: 457,
+                    reversalInvoiceNumber: 52, idcaisse: 17, currency: 'EUR', reversalTotal: '-10.00',
+                    reversedPaymentTotal: '6.00', paymentOutcome: 'counter_payments_recorded', externalRefundInitiated: false,
+                });
+            }
             const mailboxReply = mailboxResponses.get(target.pathname.slice('/workers/'.length, -'.php'.length));
             if (mailboxReply) return Response.json({ success: true, ...mailboxReply }, { status: workerStatus });
             return Response.json({ shop: parameters.get('shopID') }, { status: workerStatus });
@@ -241,7 +254,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         const list = await request('tools/list', {});
         assert.equal(list.status, 200, await list.clone().text());
         const tools = (await list.json()).result.tools;
-        assert.equal(tools.length, 78);
+        assert.equal(tools.length, 81);
         for (const tool of tools) {
             assert.ok(tool.securitySchemes?.length, tool.name);
             assert.deepEqual(tool.securitySchemes, tool._meta.securitySchemes, tool.name);
@@ -453,6 +466,60 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.deepEqual(workerCalls.splice(0), [editRequest]);
         saleReply = undefined;
 
+        const draftKey = 'draft-tools-idempotency-key';
+        for (const [name, action, line] of [
+            ['order_delete_draft', 'delete', {}],
+            ['order_remove_draft_line', 'remove_line', { articleID: 17 }],
+        ]) {
+            assert.deepEqual(toolByName[name]._meta.securitySchemes, [{ type: 'oauth2', scopes: ['sales.write'] }]);
+            assert.equal(toolByName[name].annotations.destructiveHint, true);
+            assert.equal(toolByName[name].annotations.idempotentHint, true);
+            const draftArgs = { orderID: 456, idempotencyKey: draftKey, ...line };
+            const denied = await toolsCall(name, draftArgs, otherToken);
+            assert.equal((await denied.json()).result.isError, true);
+            assert.equal(workerCalls.length, 0);
+            const mutation = await toolsCall(name, draftArgs);
+            assert.deepEqual((await mutation.json()).result.structuredContent, { ...completed, success: true, ...line });
+            assert.deepEqual(workerCalls.splice(0), [{
+                path: '/workers/orderDraft.php', method: 'POST', ref: shopReference, idempotencyKey: draftKey,
+                values: { shopID: '31', action, orderID: '456', ...(line.articleID ? { articleID: '17' } : {}) },
+            }]);
+        }
+        saleReply = () => Response.json({ success: false, code: 'order_not_draft', orderID: 456 });
+        const blockedDraft = await toolsCall('order_remove_draft_line', { orderID: 456, articleID: 17, idempotencyKey: draftKey });
+        assert.deepEqual((await blockedDraft.json()).result.structuredContent, { code: 'order_not_draft', orderID: 456, replayed: false });
+        workerCalls.splice(0);
+        saleReply = undefined;
+
+        const cancellationKey = 'cancel-validated-order-key';
+        const cancellationArgs = { orderID: 456, idcaisse: 17, idempotencyKey: cancellationKey, confirm: true };
+        assert.deepEqual(toolByName.order_cancel_validated._meta.securitySchemes, [{ type: 'oauth2', scopes: ['sales.write'] }]);
+        assert.equal(toolByName.order_cancel_validated.annotations.destructiveHint, true);
+        assert.ok(toolByName.order_cancel_validated.outputSchema.required.includes('reversalOrderID'));
+        const unconfirmed = await toolsCall('order_cancel_validated', { ...cancellationArgs, confirm: false });
+        await assertInvalidArgs(Promise.resolve(unconfirmed));
+        const cancellationDenied = await toolsCall('order_cancel_validated', cancellationArgs, otherToken);
+        assert.equal((await cancellationDenied.json()).result.isError, true);
+        assert.equal(workerCalls.length, 0);
+        const cancelled = await toolsCall('order_cancel_validated', cancellationArgs);
+        const cancellation = (await cancelled.json()).result.structuredContent;
+        assert.deepEqual(cancellation, {
+            success: true, result: 'ok', status: 'cancelled', orderID: 456, reversalOrderID: 457,
+            reversalInvoiceNumber: 52, idcaisse: 17, currency: 'EUR', reversalTotal: '-10.00',
+            reversedPaymentTotal: '6.00', paymentOutcome: 'counter_payments_recorded', externalRefundInitiated: false, replayed: false,
+        });
+        assert.deepEqual(workerCalls.splice(0), [{
+            path: '/workers/cancelSale.php', method: 'POST', ref: shopReference, idempotencyKey: cancellationKey,
+            values: { shopID: '31', orderID: '456', idcaisse: '17', confirm: '1' },
+        }]);
+        saleReply = () => Response.json({ success: false, code: 'sale_already_cancelled', orderID: 456, reversalOrderID: 457 });
+        const alreadyCancelled = await toolsCall('order_cancel_validated', { ...cancellationArgs, idempotencyKey: 'cancel-second-attempt-key' });
+        const duplicate = (await alreadyCancelled.json()).result;
+        assert.equal(duplicate.isError, true);
+        assert.deepEqual(duplicate.structuredContent, { code: 'sale_already_cancelled', orderID: 456, reversalOrderID: 457, replayed: false });
+        workerCalls.splice(0);
+        saleReply = undefined;
+
         const partialCreate = await toolsCall('order_create', { ...args, idempotencyKey: 'order-partial-payment', payment: '9', paymentAmount: 2.5 });
         assert.deepEqual((await partialCreate.json()).result.structuredContent, completed);
         assert.deepEqual(workerCalls.splice(0), [{
@@ -634,7 +701,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             try {
                 await client.connect(transport);
                 const refreshed = await client.listTools();
-                assert.equal(refreshed.tools.length, 78);
+                assert.equal(refreshed.tools.length, 81);
                 assert.ok(wireVersions.includes(protocolVersion));
             } finally {
                 await client.close();

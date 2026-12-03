@@ -60,6 +60,18 @@
       "detail": {
         "title": "Obtenir le détail d'une commande",
         "description": "Récupère toutes les informations d'une commande à partir de son identifiant unique, y compris les articles vendus, le client, le mode de paiement et le montant total."
+      },
+      "deleteDraft": {
+        "title": "Supprimer un brouillon de vente",
+        "description": "Supprime une commande non validée et sans règlement dans l’établissement connecté. Utiliser l’identifiant obtenu via data_list_pending_orders ou order_detail."
+      },
+      "removeDraftLine": {
+        "title": "Retirer une ligne d’un brouillon de vente",
+        "description": "Retire la ligne entière d’une commande non validée et sans règlement, puis recalcule les totaux. Utiliser articles[].id dans order_detail. Pour retirer un pack ou un menu complet, utiliser l’identifiant de sa ligne de titre."
+      },
+      "cancelValidated": {
+        "title": "Annuler une vente validée par un avoir",
+        "description": "Annule une vente validée entière après confirmation explicite de la commande par l’utilisateur. Kash conserve la vente d’origine et valide un avoir distinct qui lui est lié. Le résultat donne les deux identifiants, le numéro d’avoir, le montant de la contre-écriture et les règlements inversés dans Kash. Cet outil ne transfère aucun fonds. Utiliser la caisse pour un remboursement nécessitant un terminal ou un prestataire. Après un délai dépassé, réessayer avec la même clé et les mêmes arguments. Si un avoir lié existe déjà, communiquer son identifiant."
       }
     },
     "report": {

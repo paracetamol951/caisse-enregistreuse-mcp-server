@@ -60,6 +60,18 @@
       "detail": {
         "title": "Get order detail",
         "description": "Retrieve full order information by its unique ID, including items, client data, payment mode, and total amount."
+      },
+      "deleteDraft": {
+        "title": "Delete a draft order",
+        "description": "Delete an unvalidated, unpaid order from the connected shop. Use the order ID from data_list_pending_orders or order_detail."
+      },
+      "removeDraftLine": {
+        "title": "Remove a draft order line",
+        "description": "Remove the entire line from an unvalidated, unpaid order and recalculate its totals. Use articles[].id from order_detail. Use the heading line ID to remove a complete pack or menu."
+      },
+      "cancelValidated": {
+        "title": "Cancel a validated sale with a credit note",
+        "description": "Cancel an entire validated sale after the user explicitly approves the exact order. Kash preserves the original and validates a separate linked credit note. The result gives both order IDs, the credit note number, the signed total, and the payments reversed in Kash. This tool sends no funds. Finish any terminal or payment-provider refund in the cash register. After a timeout retry with the same idempotency key and arguments. If a linked credit note already exists, report its ID to the user."
       }
     },
     "report": {

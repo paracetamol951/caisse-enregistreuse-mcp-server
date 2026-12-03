@@ -12,7 +12,7 @@ test('STDIO forwards sale keys, exposes recovery states and guards payment amoun
     const completed = new Map();
     let nextReply;
     let disconnectAfterWrite = false;
-    app.post(['/workers/webapp.php', '/workers/editOrder.php'], (req, res) => {
+    app.post(['/workers/webapp.php', '/workers/editOrder.php', '/workers/orderDraft.php', '/workers/cancelSale.php'], (req, res) => {
         const key = req.get('Idempotency-Key');
         calls.push({ path: req.path, key, form: { ...req.body } });
         if (nextReply) return nextReply(res);
@@ -25,9 +25,21 @@ test('STDIO forwards sale keys, exposes recovery states and guards payment amoun
             }
             return res.set('Idempotency-Replayed', 'true').json(previous.result);
         }
-        const result = req.path === '/workers/webapp.php'
-            ? { result: 'ok', orderID: '801', receiptLink: 'https://example.test/receipt/801' }
-            : { success: true, result: 'ok', orderID: req.body.orderID, invoice: 'https://example.test/invoice/801' };
+        let result;
+        if (req.path === '/workers/webapp.php') {
+            result = { result: 'ok', orderID: '801', receiptLink: 'https://example.test/receipt/801' };
+        } else if (req.path === '/workers/orderDraft.php') {
+            result = { success: true, result: 'ok', orderID: req.body.orderID };
+            if (req.body.articleID) result.articleID = Number(req.body.articleID);
+        } else if (req.path === '/workers/cancelSale.php') {
+            result = {
+                success: true, result: 'ok', status: 'cancelled', orderID: Number(req.body.orderID), reversalOrderID: 802,
+                reversalInvoiceNumber: 52, idcaisse: 17, currency: 'EUR', reversalTotal: '-5.00',
+                reversedPaymentTotal: '0.00', paymentOutcome: 'no_payments_to_reverse', externalRefundInitiated: false,
+            };
+        } else {
+            result = { success: true, result: 'ok', orderID: req.body.orderID, invoice: 'https://example.test/invoice/801' };
+        }
         completed.set(req.path + '/' + key, { fingerprint, result });
         if (disconnectAfterWrite) {
             disconnectAfterWrite = false;
@@ -151,4 +163,33 @@ test('STDIO forwards sale keys, exposes recovery states and guards payment amoun
         assert.equal(!!legacy.isError, false);
         assert.equal(calls.at(-1).form.payment, String(payment));
     }
+
+    await assertInvalidArgs('order_remove_draft_line', { orderID: 801, idempotencyKey: 'remove-draft-line-test' });
+    for (const [name, action, line] of [
+        ['order_delete_draft', 'delete', {}],
+        ['order_remove_draft_line', 'remove_line', { articleID: 17 }],
+    ]) {
+        const idempotencyKey = 'draft-stdio-' + action;
+        const args = { orderID: 801, idempotencyKey, ...line };
+        const result = await call(name, args);
+        assert.deepEqual(result.structuredContent, { success: true, result: 'ok', orderID: '801', replayed: false, ...line });
+        assert.deepEqual(calls.at(-1), {
+            path: '/workers/orderDraft.php', key: idempotencyKey,
+            form: { shopID: '31', key: 'fixture-api-key', orderID: '801', action, ...(line.articleID ? { articleID: '17' } : {}) },
+        });
+        const replay = await call(name, args);
+        assert.deepEqual(replay.structuredContent, { ...result.structuredContent, replayed: true });
+    }
+
+    const cancellationArgs = { orderID: 801, idempotencyKey: 'cancel-stdio-sale-key', confirm: true };
+    await assertInvalidArgs('order_cancel_validated', { ...cancellationArgs, confirm: false });
+    const cancelled = await call('order_cancel_validated', cancellationArgs);
+    assert.deepEqual(calls.at(-1), {
+        path: '/workers/cancelSale.php', key: cancellationArgs.idempotencyKey,
+        form: { shopID: '31', key: 'fixture-api-key', orderID: '801', confirm: '1' },
+    });
+    assert.equal(cancelled.structuredContent.reversalOrderID, 802);
+    assert.equal(cancelled.structuredContent.paymentOutcome, 'no_payments_to_reverse');
+    assert.deepEqual((await call('order_cancel_validated', cancellationArgs)).structuredContent,
+        { ...cancelled.structuredContent, replayed: true });
 });

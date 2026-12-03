@@ -1,5 +1,6 @@
 import { fetch, type RequestInit } from 'undici';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
 import { getKashOAuthWorker } from './kashOAuthWorker.js';
 import { callPartnerRead, partnerReadPlan } from './partnerReadTransport.js';
 
@@ -122,7 +123,45 @@ export async function postForm(
 }
 
 
+const saleId = z.number().int().positive().safe();
+export const saleCancellationOutput = {
+    success: z.literal(true),
+    result: z.literal('ok'),
+    status: z.literal('cancelled'),
+    orderID: saleId.describe('Original validated sale ID.'),
+    reversalOrderID: saleId.describe('ID of the new linked credit note.'),
+    reversalInvoiceNumber: saleId.describe('Fiscal number of the credit note.'),
+    idcaisse: saleId.describe('Cash register used for the counter-entry.'),
+    currency: z.string().min(1),
+    reversalTotal: z.string().regex(/^-?\d+(?:\.\d+)?$/).describe('Signed total of the credit note in the sale currency.'),
+    reversedPaymentTotal: z.string().regex(/^\d+(?:\.\d+)?$/).describe('Total of the payments reversed in Kash, excluding tips.'),
+    paymentOutcome: z.enum(['counter_payments_recorded', 'no_payments_to_reverse']),
+    externalRefundInitiated: z.literal(false).describe('Kash did not transfer funds through a payment provider.'),
+    replayed: z.boolean().describe('This response was already recorded for the same idempotency key.'),
+};
+const saleCancellationResult = z.object(saleCancellationOutput);
+
+const saleCancellationRefusals = {
+    sale_not_found: 'The original sale was not found in the connected shop.',
+    sale_not_validated: 'This order is still a draft. Use order_delete_draft to delete it.',
+    sale_not_positive: 'This document is already a credit note. Review it in the cash register.',
+    sale_already_cancelled: 'A linked cancellation or refund already exists. Report the linked document ID and do not submit a new cancellation.',
+    sale_link_requires_review: 'Kash could not verify the linked sale. Review it in the cash register before cancelling.',
+    sale_cancellation_requires_review: 'An earlier sale operation is unresolved. Review the sale and its linked documents before submitting a different operation.',
+    sale_cash_register_required: 'Select an open register in the connected shop with data_list_cashboxes, then submit the updated arguments with a new key.',
+    sale_operator_required: 'Kash could not identify an authorized sales operator. Connect with an authorized Kash profile.',
+    sale_signing_unavailable: 'Kash could not verify the fiscal signing state. Review the sale in the cash register.',
+    sale_requires_register: 'This sale needs its original payment workflow. Continue from the cash register.',
+    sale_payments_require_review: 'The original payments do not reconcile. Review them in the cash register before cancelling.',
+    refund_mode_missing: 'The shop has no corresponding reversal payment mode for one of the recorded payments.',
+    sale_cancellation_refused: 'Kash refused the cancellation before recording a credit note. Review the sale in the cash register.',
+};
+
 const saleErrorMessages = {
+    ...saleCancellationRefusals,
+    sale_confirmation_required: 'Ask the user to confirm the exact sale before submitting the cancellation.',
+    cancellation_busy: 'The sale or cash register is busy. Retry with the same key and arguments.',
+    sale_cancellation_unavailable: 'Kash could not verify the sale. Retry with the same key and arguments.',
     idempotency_conflict: 'This key was already used with different sale parameters. Check the previous operation before submitting a new one.',
     idempotency_unresolved: 'The sale may still be running or may need review. Check the order and its payments before submitting any new operation. Retry only with the same key and arguments.',
     idempotency_unavailable: 'The sale journal was unavailable. Kash did not start this attempt. Retry with the same key and arguments.',
@@ -130,6 +169,14 @@ const saleErrorMessages = {
     idempotency_key_invalid: 'The sale idempotency key is invalid.',
     idempotency_files_unsupported: 'Kash cannot submit this sale with both a file and an idempotency key.',
     validation_failed: 'Kash rejected the sale. Check the arguments and the selected resources.',
+    draft_not_found: 'This order was not found in the connected shop.',
+    order_not_draft: 'Only an unvalidated, unsigned draft can be changed by this tool.',
+    draft_line_not_found: 'The line does not belong to this draft. Read order_detail to find its line IDs.',
+    draft_grouped_line: 'This line belongs to a pack or menu. Select the heading to remove the complete group.',
+    draft_has_payment: 'This draft has a recorded or pending payment or tip. Review it in the cash register.',
+    draft_has_appointment: 'This draft is linked to an appointment. Change it in the agenda.',
+    draft_busy: 'The draft is being processed. Retry with the same key and arguments.',
+    draft_unavailable: 'Kash could not verify the draft. Retry with the same key and arguments.',
     network_outcome_unknown: 'The sale result could not be received. Retry with the same key and arguments. Check the order and its payments before submitting any new operation.',
     unexpected_response: 'Kash returned an unexpected sale response. Check the order and its payments. Retry only with the same key and arguments.',
 };
@@ -138,7 +185,7 @@ type SaleErrorCode = keyof typeof saleErrorMessages;
 
 export function saleWriteError(
     code: SaleErrorCode,
-    details: { orderID?: number | string; replayed?: boolean } = {},
+    details: { orderID?: number | string; reversalOrderID?: number; replayed?: boolean } = {},
     message = saleErrorMessages[code],
 ): CallToolResult {
     return { isError: true, content: [{ type: 'text', text: message }], structuredContent: { code, ...details } };
@@ -146,6 +193,7 @@ export function saleWriteError(
 
 export async function saleWorkerResponse(
     response: Pick<Response, 'ok' | 'status' | 'arrayBuffer'> & { headers: Pick<Headers, 'get'> },
+    cancellation = false,
 ): Promise<CallToolResult> {
     let data: unknown;
     try {
@@ -168,13 +216,39 @@ export async function saleWorkerResponse(
         return saleWriteError(code, details);
     }
     if (status === 503 && code === 'idempotency_unavailable') return saleWriteError(code, details);
+    if (cancellation) {
+        if ((status === 409 && code === 'cancellation_busy') || (status === 503 && code === 'sale_cancellation_unavailable')
+            || (status === 400 && code === 'sale_confirmation_required')) {
+            return saleWriteError(code, details);
+        }
+        if (response.ok && payload.success === false && typeof code === 'string' && Object.hasOwn(saleCancellationRefusals, code)) {
+            const linked = saleId.safeParse(payload.reversalOrderID);
+            return saleWriteError(code as keyof typeof saleCancellationRefusals, {
+                ...details, ...(linked.success ? { reversalOrderID: linked.data } : {}),
+            });
+        }
+    }
+    if ((status === 409 && code === 'draft_busy') || (status === 503 && code === 'draft_unavailable')) {
+        return saleWriteError(code, details);
+    }
     if (status === 400) {
         if (code === 'idempotency_key_invalid' || code === 'idempotency_files_unsupported') {
             return saleWriteError(code, details);
         }
-        if (payload.error === 'idempotency_key_required') return saleWriteError('idempotency_key_required', details);
-        if (payload.error === 'invalid_request' || payload.error === 'invalid_reference') {
+        if (code === 'idempotency_key_required' || payload.error === 'idempotency_key_required') return saleWriteError('idempotency_key_required', details);
+        if (code === 'invalid_request' || payload.error === 'invalid_request' || payload.error === 'invalid_reference') {
             return saleWriteError('validation_failed', details);
+        }
+    }
+    if (response.ok && payload.success === false) {
+        switch (code) {
+            case 'draft_not_found':
+            case 'order_not_draft':
+            case 'draft_line_not_found':
+            case 'draft_grouped_line':
+            case 'draft_has_payment':
+            case 'draft_has_appointment':
+                return saleWriteError(code, details);
         }
     }
     if ((response.ok || status === 400 || status === 422) && payload.success === false && typeof payload.result === 'string') {
@@ -184,8 +258,16 @@ export async function saleWorkerResponse(
         return saleWriteError('unexpected_response', details);
     }
 
+    if (cancellation) {
+        const outcome = saleCancellationResult.safeParse({ ...payload, replayed });
+        if (!outcome.success) return saleWriteError('unexpected_response', details);
+        return { content: [{ type: 'text', text: JSON.stringify(outcome.data, null, 2) }], structuredContent: outcome.data };
+    }
+
     const sale: Record<string, unknown> = { ...details, result: 'ok' };
     if (payload.success === true) sale.success = true;
+    const { articleID } = payload;
+    if (typeof articleID === 'number' && Number.isSafeInteger(articleID) && articleID > 0) sale.articleID = articleID;
     for (const field of ['receiptLink', 'invoice', 'quote', 'paymentLink', 'stripePaymentLink']) {
         if (typeof payload[field] === 'string') sale[field] = payload[field];
     }
@@ -208,7 +290,7 @@ export async function postSaleForm(path: string, body: Record<string, unknown>, 
         signal: AbortSignal.timeout(15000),
         redirect: 'error',
     }).catch(() => null);
-    return response ? saleWorkerResponse(response) : saleWriteError('network_outcome_unknown');
+    return response ? saleWorkerResponse(response, path === '/workers/cancelSale.php') : saleWriteError('network_outcome_unknown');
 }
 
 // aligne postJsonRaw sur unknown aussi
