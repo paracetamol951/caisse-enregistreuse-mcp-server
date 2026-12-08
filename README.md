@@ -289,12 +289,51 @@ See [asynchronous sales exports and catalog imports](doc/async-operations.md) fo
 
 ---
 
+### Partner application tools
+
+An application registered in the Kash publisher portal can use the following tools with its own OAuth connection, in TEST or production. The same merchant consent and establishment apply over HTTP and MCP.
+
+| MCP tool | HTTP operation under `/api/partner/v1` | OAuth permission |
+|---|---|---|
+| `partner_list_products` | `GET /products` | `catalog.read` |
+| `partner_get_sales_summary` | `GET /reports/sales-summary` | `sales.summary.read` |
+| `partner_create_draft_order` | `POST /orders/drafts` | `orders.drafts.create` |
+| `partner_list_draft_orders` | `GET /orders/drafts` | `orders.drafts.read` |
+| `partner_get_draft_order` | `GET /orders/drafts/{id}` | `orders.drafts.read` |
+| `partner_find_draft_order` | `GET /orders/drafts/by-external-reference` | `orders.drafts.read` |
+| `partner_list_draft_order_changes` | `GET /orders/drafts/changes` | `orders.drafts.read` |
+| `partner_list_order_webhook_subscriptions` | `GET /webhook-subscriptions` | `orders.drafts.events.subscribe` |
+| `partner_subscribe_order_webhooks` | `POST /webhook-subscriptions` | `orders.drafts.events.subscribe` |
+| `partner_unsubscribe_order_webhooks` | `DELETE /webhook-subscriptions/{id}` | `orders.drafts.events.subscribe` |
+
+**Hosted MCP.** The application backend exchanges its HTTP access token at `https://kash.click/oauth/partner/token` in TEST or `https://kash.click/oauth/partner/production/token` in production. Authenticate with the registered application's `client_secret_basic` credentials and send a form with the following fields.
+
+| Field | Value |
+|---|---|
+| `grant_type` | `urn:ietf:params:oauth:grant-type:token-exchange` |
+| `subject_token_type` | `urn:ietf:params:oauth:token-type:access_token` |
+| `subject_token` | Current access token for the partner HTTP API |
+| `resource` | `https://mcp.kash.click/mcp/partner` |
+| `scope` | Optional space-separated subset of the source token's permissions |
+
+Use the returned access token as a Bearer token on `https://mcp.kash.click/mcp/partner`. Exchange again after renewing the source token. The hosted token expires no later than its source, and revoking the connection immediately invalidates it. Both transports see the same orders, cursors and webhook subscriptions for that connection. Hosted setup requires the Kash OAuth token exchange migration on the PHP service. For a self-hosted deployment, use the configured MCP resource followed by `/partner`.
+
+**Local STDIO.** Give the STDIO process `KASH_PARTNER_OAUTH_ACCESS_TOKEN` and `KASH_PARTNER_OAUTH_SHOP_ID` from the same HTTP token response through its private environment. Launch the usual CLI and restart the STDIO process when the token is renewed. For a custom issuer, set `KASH_PARTNER_OAUTH_ISSUER` to its Kash HTTPS origin.
+
+The sales summary covers the period selected during consent. The merchant grants the webhook permission separately from reading or creating orders.
+
+Read the order changes journal without a cursor before the initial order listing. Then read changes from that checkpoint, process each page, and save `pagination.next_cursor`. A `cursor_expired` response requires a new checkpoint and a fresh list. Errors include the code under `_meta["kash.click/error"].code`. Draft creation returns `replayed: true` when the HTTP response marks a replay. Keep the original `idempotency_key`, `external_id` and order lines when retrying.
+
+Creating or disabling a webhook takes `confirm: true` after authorization of the exact destination or subscription. Retrieve the signing secret in the application backend by posting the same URL to the HTTP endpoint. TEST deliveries appear under **Test mode — Simulated messages** in Kash.
+
 ## 📡 API endpoints
 
 | Endpoint | Description |
 |---|---|
 | `POST https://mcp.kash.click/mcp` | MCP JSON-RPC endpoint |
+| `POST https://mcp.kash.click/mcp/partner` | MCP JSON-RPC endpoint for registered partner applications |
 | `GET https://mcp.kash.click/.well-known/oauth-protected-resource/mcp` | MCP protected resource metadata |
+| `GET https://mcp.kash.click/.well-known/oauth-protected-resource/mcp/partner` | Partner MCP protected resource metadata |
 | `GET https://kash.click/.well-known/oauth-authorization-server` | Kash OAuth discovery |
 
 ---

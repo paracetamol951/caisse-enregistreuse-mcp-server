@@ -1,6 +1,7 @@
 ﻿#!/usr/bin/env node
 import fs from "fs";
 import path from "path";
+import { partnerApplicationMode } from "./support/partnerApplicationMode.js";
 
 // --- Helpers CLI ---
 // npx caisse-enregistreuse-mcp-server --shopid=12345 --apikey=abcdef123456
@@ -53,7 +54,7 @@ function loadDotenv(filePath?: string) {
     if (apiKey) process.env.APIKEY = apiKey;
     process.env.MCP_LANG = lang;
 
-    if (mode === "stdio" && (!process.env.SHOPID || !process.env.APIKEY)) {
+    if (mode === "stdio" && !partnerApplicationMode() && (!process.env.SHOPID || !process.env.APIKEY)) {
         console.error("❌ SHOPID et APIKEY doivent être définis via --shopid/--apikey ou .env");
         process.exit(1);
     }

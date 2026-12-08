@@ -1,7 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { getSessionAuth } from '../context.js';
 import type { KashOAuthGrant } from './kashOAuthTools.js';
 
 export const partnerCursor = z.string().regex(/^[A-Za-z0-9_-]{1,1500}\.[A-Za-z0-9_-]{43}$/);
@@ -15,12 +14,23 @@ export const partnerIdempotencyKey = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/
 
 type PartnerRequest = {
     path: string;
+    method?: 'DELETE';
     body?: Record<string, unknown>;
     page?: { limit?: number; cursor?: string };
+    query?: Record<string, string | number | undefined>;
     idempotencyKey?: string;
+    captureReplay?: boolean;
 };
 type ErrorResult = CallToolResult & { isError: true };
-type Connection = { base: string; shopId: string; headers: Record<string, string>; onUnauthorized?: () => ErrorResult; isError?: never };
+export type PartnerConnection = {
+    base: string;
+    shopId: string;
+    headers: Record<string, string>;
+    onUnauthorized?: () => ErrorResult;
+    onFailure?: (status: number, code: unknown) => ErrorResult;
+    isError?: never;
+};
+type ResolveConnection = () => PartnerConnection | ErrorResult | Promise<PartnerConnection | ErrorResult>;
 export type PartnerOAuthOptions = {
     grant?: KashOAuthGrant;
     issuer: string;
@@ -30,7 +40,7 @@ export type PartnerOAuthOptions = {
 type PartnerTool = {
     name: string;
     scopes: readonly string[];
-    register(server: McpServer, resolve: () => Connection | ErrorResult, oauth: boolean, unavailable: string): void;
+    register(server: McpServer, resolve: ResolveConnection, oauth: boolean, unavailable: string): void;
 };
 const serviceUnavailable = 'The Kash partner service is temporarily unavailable.';
 
@@ -52,7 +62,7 @@ const errorMessages: Record<number, string> = {
 };
 
 async function callPartner(
-    connection: Connection,
+    connection: PartnerConnection,
     request: PartnerRequest,
     output: z.ZodTypeAny,
     unavailable: string,
@@ -63,6 +73,9 @@ async function callPartner(
         if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) {
             return toolError('The Kash partner API requires HTTPS.');
         }
+        for (const [key, value] of Object.entries(request.query ?? {})) {
+            if (value !== undefined) url.searchParams.set(key, String(value));
+        }
         url.searchParams.set('shop_id', connection.shopId);
         if (request.page?.limit !== undefined) url.searchParams.set('limit', String(request.page.limit));
         if (request.page?.cursor !== undefined) url.searchParams.set('cursor', request.page.cursor);
@@ -72,12 +85,16 @@ async function callPartner(
             ...(request.idempotencyKey ? { 'Idempotency-Key': request.idempotencyKey } : {}),
         };
         const response = await fetch(url, {
-            method: request.body ? 'POST' : 'GET',
+            method: request.method ?? (request.body ? 'POST' : 'GET'),
             headers,
             body: request.body ? JSON.stringify(request.body) : undefined,
             redirect: 'error',
             signal: AbortSignal.timeout(15000),
         });
+        if (!response.ok && connection.onFailure) {
+            const body = await response.json().catch(() => null);
+            return connection.onFailure(response.status, body?.error?.code);
+        }
         if (response.status === 401) {
             return connection.onUnauthorized?.() ?? toolError('The Kash partner credential was rejected.');
         }
@@ -97,10 +114,13 @@ async function callPartner(
             return toolError(errorMessages[response.status] ?? unavailable);
         }
 
-        const data: Record<string, unknown> = output.parse(await response.json());
+        const payload = await response.json();
+        const data: Record<string, unknown> = output.parse(request.captureReplay
+            ? { ...payload, replayed: response.headers.get('Idempotency-Replayed') === 'true' }
+            : payload);
         return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
     } catch {
-        return toolError(unavailable);
+        return connection.onFailure?.(503, undefined) ?? toolError(unavailable);
     }
 }
 
@@ -112,14 +132,14 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
     input: I,
     output: O,
     request: (input: z.infer<z.ZodObject<I>>) => PartnerRequest,
-    { mutation = false } = {},
+    { mutation = false, strict = false } = {},
 ) {
-    const inputSchema = z.object(input);
+    const inputSchema = strict ? z.object(input).strict() : z.object(input);
     const outputSchema = z.object(output);
     return {
         name,
         scopes,
-        register(server: McpServer, resolve: () => Connection | ErrorResult, oauth: boolean, unavailable: string) {
+        register(server: McpServer, resolve: ResolveConnection, oauth: boolean, unavailable: string) {
             const tool = server.registerTool(name, {
                 title,
                 description,
@@ -128,7 +148,7 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
                 annotations: { readOnlyHint: !mutation, destructiveHint: mutation, idempotentHint: true, openWorldHint: false },
                 ...(oauth ? { _meta: { securitySchemes: [{ type: 'oauth2', scopes: [...scopes] }] } } : {}),
             }, async (args) => {
-                const connection = resolve();
+                const connection = await resolve();
                 if (connection.isError) return connection;
                 return callPartner(connection, request(args as z.infer<typeof inputSchema>), outputSchema, unavailable);
             });
@@ -168,7 +188,8 @@ export function registerStdioPartnerTools(server: McpServer, tools: readonly Par
 
     const base = process.env.API_BASE || 'https://kash.click';
     for (const tool of tools) {
-        tool.register(server, () => {
+        tool.register(server, async () => {
+            const { getSessionAuth } = await import('../context.js');
             const shopId = getSessionAuth()?.SHOPID ?? process.env.SHOPID ?? process.env.MCP_SHOPID;
             if (!shopId || !/^[1-9][0-9]{0,18}$/.test(shopId)) {
                 return toolError('Configure a Kash shop ID to use this tool.');

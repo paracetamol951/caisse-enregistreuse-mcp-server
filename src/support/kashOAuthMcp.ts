@@ -11,6 +11,7 @@ import { asyncOperationScopes, registerOAuthAsyncOperationTools } from '../tools
 import { registerOAuthCartQuoteTool } from '../tools/cartQuote.js';
 import { registerOAuthDiscountVoucherTools } from '../tools/discountVouchers.js';
 import { registerOAuthLoyaltyGiftCardTools } from '../tools/loyaltyGiftCards.js';
+import { partnerApplicationScopes, partnerApplicationToolScopes, registerHostedPartnerApplicationTools } from '../tools/partnerApplications.js';
 import { registerOAuthPartnerReadTools } from '../tools/partnerReads.js';
 import { kashOAuthScopes, kashOAuthToolScopes, kashProductScope, registerKashOAuthWorkerTools, type KashOAuthGrant } from './kashOAuthTools.js';
 import { callPartnerRead, KashReadError } from './partnerReadTransport.js';
@@ -57,17 +58,22 @@ function logCatalogFailure(upstream: 'partner' | 'oauth', error: unknown): void 
     console.warn(`Kash MCP catalog: ${upstream} read failed (${reason})`);
 }
 
-function parseBearer(auth: string | undefined): string | undefined {
+function parseBearer(auth: string | undefined, partner: boolean): string | undefined {
     const token = auth?.match(/^Bearer (\S+)$/i)?.[1];
     if (!token) return;
+    if (partner) return /^kmp_(?:test|prod)_[a-f0-9]{80}$/.test(token) ? token : undefined;
     if (/^[a-f0-9]{80}$/i.test(token) || /^mcp2_[a-f0-9]{80}$/.test(token)) return token;
 }
 
-function requestedScopes(messages: unknown[]): string[] {
+function requestedScopes(messages: unknown[], partner: boolean): string[] {
     const scopes = new Set<string>();
     for (const message of messages) {
         const call = message as { method?: unknown; params?: { name?: unknown; arguments?: unknown } } | null;
         if (call?.method !== 'tools/call' || typeof call.params?.name !== 'string') continue;
+        if (partner) {
+            for (const scope of partnerApplicationToolScopes(call.params.name)) scopes.add(scope);
+            continue;
+        }
         for (const scope of kashOAuthToolScopes(call.params.name, call.params.arguments)) scopes.add(scope);
         for (const scope of asyncOperationScopes(call.params.name, call.params.arguments)) scopes.add(scope);
     }
@@ -157,17 +163,11 @@ export function mountKashOAuthMcp(app: Express): void {
     if (issuerUrl.pathname !== '/' || resource.pathname !== '/mcp' || (serviceToken && !/^[A-Za-z0-9_-]{43,128}$/.test(serviceToken))) {
         throw new Error('Invalid Kash MCP OAuth configuration');
     }
-    const resourceId = resource.toString();
-    const metadataPath = '/.well-known/oauth-protected-resource/mcp';
-    const metadataUrl = resource.origin + metadataPath;
+    const metadataPath = '/.well-known/oauth-protected-resource';
     const acceptedOrigins = new Set([
         resource.origin,
         ...(process.env.MCP_KASH_OAUTH_ALLOWED_ORIGINS ?? '').split(',').map((value) => value.trim()).filter(Boolean),
     ]);
-    const challenge = (scopes: string[], error?: string) => 'Bearer resource_metadata="' + metadataUrl + '"'
-        + (scopes.length ? ', scope="' + scopes.join(' ') + '"' : '')
-        + (error ? ', error="' + error + '", error_description="Authorize access to Kash to continue"' : '');
-
     async function callKash(path: string, body: Record<string, string>): Promise<globalThis.Response> {
         return fetch(new URL(path, issuer), {
             method: 'POST',
@@ -182,11 +182,14 @@ export function mountKashOAuthMcp(app: Express): void {
         });
     }
 
-    function reject(res: Response, status: number, scopes: string[], error?: string): void {
-        res.set('WWW-Authenticate', challenge(scopes, error)).status(status).json({ error: error ?? 'unauthorized' });
-    }
-
-    async function serve(req: Request, res: Response): Promise<void> {
+    async function serve(req: Request, res: Response, path: string, partner: boolean): Promise<void> {
+        const resourceId = resource.origin + path;
+        const challenge = (scopes: string[], error?: string) => 'Bearer resource_metadata="' + resource.origin + metadataPath + path + '"'
+            + (scopes.length ? ', scope="' + scopes.join(' ') + '"' : '')
+            + (error ? ', error="' + error + '", error_description="Authorize access to Kash to continue"' : '');
+        function reject(status: number, scopes: string[], error?: string): void {
+            res.set('WWW-Authenticate', challenge(scopes, error)).status(status).json({ error: error ?? 'unauthorized' });
+        }
         if (!serviceToken) {
             res.status(503).json({ error: 'temporarily_unavailable' });
             return;
@@ -204,34 +207,60 @@ export function mountKashOAuthMcp(app: Express): void {
             return typeof method === 'string' && !discoveryMethods.has(method)
                 && !(modern && method === 'server/discover');
         });
-        const scopes = requestedScopes(messages);
+        const scopes = requestedScopes(messages, partner);
         const auth = req.get('Authorization');
         let grant: KashOAuthGrant | undefined;
+        let partnerEnvironment: 'test' | 'production' | undefined;
         if (protectedRequest || auth) {
-            const token = parseBearer(auth);
+            const token = parseBearer(auth, partner);
             if (!token) {
-                reject(res, 401, scopes, auth ? 'invalid_token' : undefined);
+                reject(401, scopes, auth ? 'invalid_token' : undefined);
                 return;
             }
-            const check = await callKash('/oauth/introspect', { token });
+            if (partner) partnerEnvironment = token.startsWith('kmp_test_') ? 'test' : 'production';
+            const introspect = partnerEnvironment === 'production' ? '/oauth/partner/production/introspect'
+                : partnerEnvironment === 'test' ? '/oauth/partner/introspect' : '/oauth/introspect';
+            const check = await callKash(introspect, { token });
             if (!check.ok) throw new Error('Kash introspection unavailable');
             const authResult = introspectionResponse.parse(await check.json());
             if (!authResult.active || authResult.iss !== issuer || authResult.aud !== resourceId
-                || authResult.exp <= Math.floor(Date.now() / 1000)) {
-                reject(res, 401, scopes, 'invalid_token');
+                || authResult.exp <= Math.floor(Date.now() / 1000) || (partner && !authResult.shop_id)) {
+                reject(401, scopes, 'invalid_token');
                 return;
             }
             const granted = new Set(authResult.scope.split(/\s+/));
             const message = req.body as { method?: unknown; params?: { name?: unknown } } | null;
-            if (!token.startsWith('mcp2_') && message?.method === 'tools/call' && message.params?.name === 'data_list_products'
+            if (!partner && !token.startsWith('mcp2_') && message?.method === 'tools/call' && message.params?.name === 'data_list_products'
                 && !granted.has(kashProductScope)) {
-                reject(res, 403, scopes, 'insufficient_scope');
+                reject(403, scopes, 'insufficient_scope');
                 return;
             }
             grant = { scopes: granted, tokenRef: authResult.token_ref, shopId: authResult.shop_id };
         }
 
-        const server = new McpServer(serverInfo, { maxToolInputElements });
+        const server = new McpServer(partner ? { ...serverInfo, name: 'kash-partner-application' } : serverInfo, { maxToolInputElements });
+        if (partner) {
+            registerHostedPartnerApplicationTools(server, {
+                issuer, serviceToken, challenge, grant: grant && partnerEnvironment ? { ...grant, environment: partnerEnvironment } : undefined,
+            });
+        } else {
+            registerMerchantTools(server, grant, challenge);
+        }
+        if (modern) {
+            await serveModernMcp(server, req, res);
+            return;
+        }
+        const listRequestIds = new Set<RequestId>();
+        for (const message of messages) {
+            if (isJSONRPCRequest(message) && message.method === 'tools/list') listRequestIds.add(message.id);
+        }
+        const transport = new KashMcpLegacyTransport(listRequestIds);
+        await server.connect(transport);
+        res.once('close', () => { void server.close().catch(() => {}); });
+        await transport.handleRequest(req, res, req.body);
+    }
+
+    function registerMerchantTools(server: McpServer, grant: KashOAuthGrant | undefined, challenge: (scopes: string[], error?: string) => string): void {
         const securitySchemes = [{ type: 'oauth2', scopes: [kashProductScope] }];
         server.registerTool('data_list_products', {
             title: 'List Kash products',
@@ -295,40 +324,32 @@ export function mountKashOAuthMcp(app: Express): void {
         registerOAuthDiscountVoucherTools(server, { grant, issuer, serviceToken, challenge });
         registerOAuthLoyaltyGiftCardTools(server, { grant, issuer, serviceToken, challenge });
         registerOAuthPartnerReadTools(server, { grant, issuer, serviceToken, challenge });
-        if (modern) {
-            await serveModernMcp(server, req, res);
-            return;
-        }
-        const listRequestIds = new Set<RequestId>();
-        for (const message of messages) {
-            if (isJSONRPCRequest(message) && message.method === 'tools/list') listRequestIds.add(message.id);
-        }
-        const transport = new KashMcpLegacyTransport(listRequestIds);
-        await server.connect(transport);
-        res.once('close', () => { void server.close().catch(() => {}); });
-        await transport.handleRequest(req, res, req.body);
     }
 
-    app.get(metadataPath, (_req, res) => {
-        if (!serviceToken) { res.sendStatus(503); return; }
-        res.json({ resource: resourceId, authorization_servers: [issuer], scopes_supported: kashOAuthScopes, bearer_methods_supported: ['header'] });
-    });
     const parseMcpJson = express.json({ limit: mcpRequestBodyLimit });
-    app.post('/mcp', (req, res) => {
-        res.set('Cache-Control', 'no-store');
-        parseMcpJson(req, res, (error?: { status?: number }) => {
-            if (error) {
-                // Body-parser errors can carry fragments of the submitted JSON.
-                const status = error.status ?? 400;
-                const code = status === 413 ? 'request_too_large' : status === 415 ? 'unsupported_media_type' : 'invalid_request';
-                res.status(status).json({ error: code });
-                return;
-            }
-            void serve(req, res).catch(() => {
-                if (!res.headersSent) res.status(503).json({ error: 'temporarily_unavailable' });
-                else res.end();
+    function mountResource(path: string, scopes: readonly string[], partner: boolean): void {
+        app.get(metadataPath + path, (_req, res) => {
+            if (!serviceToken) { res.sendStatus(503); return; }
+            res.json({ resource: resource.origin + path, authorization_servers: [issuer], scopes_supported: scopes, bearer_methods_supported: ['header'] });
+        });
+        app.post(path, (req, res) => {
+            res.set('Cache-Control', 'no-store');
+            parseMcpJson(req, res, (error?: { status?: number }) => {
+                if (error) {
+                    // Body-parser errors can carry fragments of the submitted JSON.
+                    const status = error.status ?? 400;
+                    const code = status === 413 ? 'request_too_large' : status === 415 ? 'unsupported_media_type' : 'invalid_request';
+                    res.status(status).json({ error: code });
+                    return;
+                }
+                void serve(req, res, path, partner).catch(() => {
+                    if (!res.headersSent) res.status(503).json({ error: 'temporarily_unavailable' });
+                    else res.end();
+                });
             });
         });
-    });
-    app.all('/mcp', (_req, res) => { res.set('Allow', 'POST').sendStatus(405); });
+        app.all(path, (_req, res) => { res.set('Allow', 'POST').sendStatus(405); });
+    }
+    mountResource('/mcp', kashOAuthScopes, false);
+    mountResource('/mcp/partner', partnerApplicationScopes, true);
 }

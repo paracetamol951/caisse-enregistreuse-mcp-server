@@ -1,7 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { getSessionAuth } from '../context.js';
 import type { KashOAuthGrant } from '../support/kashOAuthTools.js';
 
 export const salesSummaryToolName = 'sales_summary';
@@ -44,6 +43,10 @@ const salesOutput = z.object({
         payment_count: z.number().int().nonnegative(),
         applied_amount: decimal,
     })),
+});
+
+export const salesSummaryTotals = salesOutput.pick({
+    currency: true, timezone: true, period: true, business_day: true, totals: true,
 });
 
 const invoiceIdentity = {
@@ -179,10 +182,11 @@ export function registerOAuthPartnerReadTools(
 export function registerStdioPartnerReadTools(server: McpServer): boolean {
     const key = process.env.KASH_PARTNER_API_KEY;
     if (!key || !/^kash_[a-f0-9]{64}$/.test(key)) return false;
-    registerPartnerReadTools(server, (request) => {
+    registerPartnerReadTools(server, async (request) => {
+        const { getSessionAuth } = await import('../context.js');
         const shopId = getSessionAuth()?.SHOPID ?? process.env.SHOPID ?? process.env.MCP_SHOPID;
         if (!shopId || !shopIdPattern.test(shopId)) {
-            return Promise.resolve(readError('missing_shop', 'Configure a Kash shop ID to read this data.'));
+            return readError('missing_shop', 'Configure a Kash shop ID to read this data.');
         }
         return requestRead(process.env.API_BASE || 'https://kash.click', shopId, request, {
             Authorization: 'Bearer ' + key,
