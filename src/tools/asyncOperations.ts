@@ -48,12 +48,12 @@ const resultInput = z.object({
     after: z.number().int().nonnegative().safe().optional().describe('Import only. Reuse nextAfter from the previous result page.'),
     limit: z.number().int().min(1).max(200).optional().describe('Import only. Number of preview or result lines to fetch.'),
 }).strict();
-const envelope = z.object({ data: z.record(z.unknown()) });
+const envelope = z.object({ data: z.record(z.string(), z.unknown()) });
 const importResult = z.object({
     id: operationId,
     state: z.enum(['awaiting_confirmation', 'succeeded', 'partial', 'failed']),
     summary: z.unknown(),
-    rows: z.array(z.record(z.unknown())).max(200),
+    rows: z.array(z.record(z.string(), z.unknown())).max(200),
     nextAfter: z.number().int().nonnegative().nullable(),
 });
 const exportFile = z.object({
@@ -111,7 +111,7 @@ function registerTools(server: McpServer, send: Send, oauth: boolean): void {
         name: string,
         title: string,
         description: string,
-        input: z.ZodObject<Shape, 'strict'>,
+        input: z.ZodObject<Shape, z.core.$strict>,
         handler: (args: z.infer<typeof input>) => Promise<CallToolResult>,
     ): void {
         const writesCatalog = name === asyncOperationToolNames.confirmImport;

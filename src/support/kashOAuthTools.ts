@@ -127,7 +127,7 @@ type OAuthToolOptions = {
 type ToolConfig = {
     title?: string;
     description?: string;
-    inputSchema?: z.ZodRawShape;
+    inputSchema?: Record<string, z.ZodType>;
     annotations?: ToolAnnotations;
 };
 

@@ -9,8 +9,7 @@
     "start": "node build/index.js",
     "start:stdio": "node build/stdio.js",
     "start:http": "node build/index.js --http",
-    "generate:manifest": "node scripts/generate-manifest.mjs",
-    "test": "node tests/quick.test.mjs",
+    "test": "npm run build && node --import tsx --test \"tests/*.test.mjs\"",
     "test:oauth": "node --import tsx --test tests/oauth-mcp.test.mjs",
     "test:partner": "npm run build && node --test tests/partner-applications.test.mjs",
     "start:fr": "MCP_LANG=fr node build/index.js",
@@ -25,7 +24,6 @@
     "static",
     "locales",
     "manifest.template.json",
-    "scripts/generate-manifest.mjs",
     "doc/async-operations.md",
     "README.md"
   ],
@@ -41,7 +39,7 @@
     "ioredis": "^5.3.2",
     "jose": "^6.1.0",
     "undici": "^6.29.1",
-    "zod": "^3.25.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.4.0",
@@ -50,5 +48,8 @@
     "ts-node": "^10.9.2",
     "tsx": "^4.19.1",
     "typescript": "^5.6.3"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.1"
   }
 }

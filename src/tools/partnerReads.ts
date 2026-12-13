@@ -79,7 +79,7 @@ const invoiceOutput = z.object({
 type PartnerRequest = {
     path: string;
     query?: Record<string, string>;
-    output: z.AnyZodObject;
+    output: z.ZodObject;
 };
 type ReadScope = typeof salesSummaryScope | typeof invoiceDocumentsScope;
 type RunRead = (request: PartnerRequest, scope: ReadScope) => Promise<CallToolResult>;

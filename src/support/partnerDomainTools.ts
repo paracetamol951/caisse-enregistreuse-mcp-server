@@ -64,7 +64,7 @@ const errorMessages: Record<number, string> = {
 async function callPartner(
     connection: PartnerConnection,
     request: PartnerRequest,
-    output: z.ZodTypeAny,
+    output: z.ZodObject,
     unavailable: string,
 ): Promise<CallToolResult> {
     try {
