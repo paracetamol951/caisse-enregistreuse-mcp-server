@@ -139,21 +139,26 @@ You need a [Kash / free-cash-register.net](https://kash.click) account.
 
 The easiest way: connect directly to the hosted MCP server at `https://mcp.kash.click/mcp`.
 
-The hosted connector uses OAuth authorization code with PKCE. Sign in on Kash, select an eligible shop and choose which requested permissions to grant. Read and write permissions are independent, and write permissions are unchecked by default.
+The hosted connector uses OAuth authorization code with PKCE. Sign in on Kash, select an eligible shop and review the permissions before approving. Read and write permissions are independent. To add permissions, reconnect and select all the permissions you want to keep.
 
 Mailbox permissions are separate. `mailbox.read` covers messages, folders and links to download attachments in a signed-in Kash session. `mailbox.write` covers folders and message states. `mailbox.send` lets the connector prepare a new email or reply. Review the recipient and text, then approve the send in your browser on Kash. To check the outcome, call the same tool again with the original arguments and request key.
 
 ### Claude.ai
 
-In **Settings → Integrations**, add a new connector:
+Add a custom web connector in **Customize → Connectors**.
 
 | Field | Value |
 |---|---|
 | Name | `Kash` |
 | MCP Server URL | `https://mcp.kash.click/mcp` |
 | Authentication | `OAuth` |
+| OAuth client | Claude’s published identity (CIMD) |
+
+Kash offers all merchant permissions even if Claude asks for a single tool. Only the requested read permissions are preselected. Write and send permissions require an explicit choice. For example, to read individual orders as well as sales reports, select both `sales.read` and `reports.read`.
 
 ### ChatGPT
+
+Kash preselects all merchant permissions for recognized ChatGPT callbacks. Clear any permissions you do not need before approving.
 
 In **Settings → Connectors → Create Connector**:
 

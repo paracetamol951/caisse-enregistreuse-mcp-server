@@ -40,6 +40,9 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
     const otherToken = 'mcp2_' + 'd'.repeat(80);
     const shopReference = 'e'.repeat(64);
     const otherReference = 'f'.repeat(64);
+    const claudeClient = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
+    const chatGptClient = 'https://chatgpt.com/oauth/client.json';
+    let shopClient = chatGptClient;
     let workerStatus = 200;
     let saleReply;
     let shopCanWriteCustomers = false;
@@ -102,6 +105,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
                 const mine = received === shopToken;
                 return Response.json({
                     active: true, iss: issuer, aud: resource,
+                    client_id: mine ? shopClient : undefined,
                     scope: mine
                         ? 'catalog.read catalog.write customers.read sales.write settings.read settings.write'
                             + (shopCanWriteCustomers ? ' customers.write' : '')
@@ -328,11 +332,30 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.equal(wrongPrefix.status, 401);
         const missingSalesRead = await toolsCall('order_detail', { order_id: 7 });
         assert.equal(missingSalesRead.status, 200);
+        assert.equal(missingSalesRead.headers.has('www-authenticate'), false);
         assert.match((await missingSalesRead.json()).result._meta['mcp/www_authenticate'][0], /scope="sales.read".*error="insufficient_scope"/);
         const missingCatalog = await toolsCall('data_list_products', {}, otherToken);
         assert.match((await missingCatalog.json()).result._meta['mcp/www_authenticate'][0], /scope="catalog.read".*error="insufficient_scope"/);
         assert.equal(workerCalls.length, 0);
 
+        shopClient = claudeClient;
+        const claudeChallenge = async (name, args, scopes) => {
+            const response = await toolsCall(name, args);
+            assert.equal(response.status, 403, name);
+            assert.deepEqual(await response.json(), { error: 'insufficient_scope' });
+            const challenge = response.headers.get('www-authenticate');
+            assert.ok(challenge.startsWith('Bearer resource_metadata="https://mcp.example/.well-known/oauth-protected-resource/mcp"'));
+            assert.ok(challenge.includes('scope="' + scopes + '"'), challenge);
+            assert.match(challenge, /error="insufficient_scope"/);
+            assert.equal(workerCalls.length, 0);
+        };
+        await claudeChallenge('order_detail', { order_id: 7 }, 'sales.read');
+        await claudeChallenge('get_async_operation', { operationKind: 'export', operationId: 'd'.repeat(32) }, 'reports.read');
+        assert.equal((await request('tools/list', {}, { Authorization: 'Bearer ' + shopToken })).status, 200);
+        shopClient = claudeClient + '/other';
+        const otherClient = await toolsCall('order_detail', { order_id: 7 });
+        assert.equal(otherClient.status, 200);
+        assert.match((await otherClient.json()).result._meta['mcp/www_authenticate'][0], /error="insufficient_scope"/);
         shopCanReadSales = true;
         const offsetRange = {
             from_date_ISO8601: '2026-11-24T12:00:00+01:00',
@@ -342,10 +365,11 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             from_date_ISO8601: '2026-11-24T11:00:00Z',
             to_date_ISO8601: '2026-11-24T11:01:00Z',
         };
-        for (const [range, validatedOrders, expected] of [
-            [offsetRange, false, []],
-            [utcRange, true, [{ id: 7 }]],
+        for (const [clientId, range, validatedOrders, expected] of [
+            [claudeClient, offsetRange, false, []],
+            [chatGptClient, utcRange, true, [{ id: 7 }]],
         ]) {
+            shopClient = clientId;
             const response = await toolsCall('data_list_orders', { ...range, validatedOrders });
             assert.equal(response.status, 200);
             assert.deepEqual((await response.json()).result.structuredContent, { data: expected });
@@ -439,6 +463,9 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.match((await inlineDenied.json()).result._meta['mcp/www_authenticate'][0],
             /scope="sales.write customers.write".*error="insufficient_scope"/);
         assert.equal(workerCalls.length, 0);
+        shopClient = claudeClient;
+        await claudeChallenge('order_create', inlineArgs, 'sales.write customers.write');
+        shopClient = chatGptClient;
         shopCanWriteCustomers = true;
         const inlineCreated = await toolsCall('order_create', inlineArgs);
         assert.deepEqual((await inlineCreated.json()).result.structuredContent, completed);

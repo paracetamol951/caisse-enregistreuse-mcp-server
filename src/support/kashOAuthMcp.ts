@@ -22,11 +22,13 @@ const mcpRequestBodyLimit = 1536 * 1024;
 const maxToolInputElements = 2048;
 
 const serverInfo = { name: 'kash-catalog', version: '1.0.0' };
+const claudeClientId = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
 const discoveryMethods = new Set(['initialize', 'notifications/initialized', 'tools/list', 'ping']);
 const introspectionResponse = z.discriminatedUnion('active', [
     z.object({ active: z.literal(false) }),
     z.object({
         active: z.literal(true),
+        client_id: z.string().optional(),
         iss: z.string(),
         aud: z.string(),
         scope: z.string(),
@@ -229,6 +231,11 @@ export function mountKashOAuthMcp(app: Express): void {
                 return;
             }
             const granted = new Set(authResult.scope.split(/\s+/));
+            // Use the issuer's client identity. ChatGPT handles scope challenges in the tool result.
+            if (!partner && authResult.client_id === claudeClientId && scopes.some(scope => !granted.has(scope))) {
+                reject(403, scopes, 'insufficient_scope');
+                return;
+            }
             const message = req.body as { method?: unknown; params?: { name?: unknown } } | null;
             if (!partner && !token.startsWith('mcp2_') && message?.method === 'tools/call' && message.params?.name === 'data_list_products'
                 && !granted.has(kashProductScope)) {
