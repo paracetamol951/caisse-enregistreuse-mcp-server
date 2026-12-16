@@ -54,8 +54,9 @@ function loadDotenv(filePath?: string) {
     if (apiKey) process.env.APIKEY = apiKey;
     process.env.MCP_LANG = lang;
 
-    if (mode === "stdio" && !partnerApplicationMode() && (!process.env.SHOPID || !process.env.APIKEY)) {
-        console.error("❌ SHOPID et APIKEY doivent être définis via --shopid/--apikey ou .env");
+    const managedKey = /^kash_[a-f0-9]{64}$/.test(process.env.KASH_PARTNER_API_KEY ?? "");
+    if (mode === "stdio" && !partnerApplicationMode() && (!process.env.SHOPID || (!process.env.APIKEY && !managedKey))) {
+        console.error("❌ Configurez SHOPID et une clé API (APIKEY ou KASH_PARTNER_API_KEY) pour STDIO.");
         process.exit(1);
     }
 

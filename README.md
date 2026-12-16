@@ -87,7 +87,7 @@ Retrieve any reference data from your shop:
 
 | Tool | Data |
 |---|---|
-| `data.list.products` | Items / articles |
+| `data_list_products` | Products, stock, barcodes and eligible buying prices |
 | `data.list.departments` | Departments / categories |
 | `data_list_department_groups` | Department groups |
 | `data_list_vats` | VAT rates |
@@ -105,7 +105,7 @@ Retrieve any reference data from your shop:
 
 ---
 
-## 🛠 Available Tools (46)
+## 🛠 Available Tools
 
 | Category | Tools |
 |---|---|
@@ -113,7 +113,7 @@ Retrieve any reference data from your shop:
 | **Auth** | `auth.request.otp`, `auth.login.with_otp`, `auth.logout` |
 | **Sales** | `order_create`, `order_edit`, `order_detail`, `data_list_orders`, `data_list_pending_orders`, `order_delete_draft`, `order_remove_draft_line`, `order_cancel_validated` |
 | **Reports** | `report.get` |
-| **Items** | `plu_add`, `plu_edit`, `plu_delete`, `data.list.products` |
+| **Items** | `plu_add`, `plu_edit`, `plu_delete`, `data_list_products`, `plu_get`, `stock_receive` |
 | **Departments** | `dept_add`, `dept_edit`, `dept_delete`, `data.list.departments` |
 | **Dept groups** | `dept_group_add`, `dept_group_edit`, `dept_group_delete`, `data_list_department_groups` |
 | **VAT** | `vat_add`, `vat_edit`, `vat_delete`, `data_list_vats` |
@@ -291,6 +291,31 @@ See [promo codes and personal vouchers](doc/discount-vouchers.md) for checks, ca
 
 See [sales summaries and invoice documents](doc/partner-reads.md) for `sales_summary` and `list_invoice_documents`, including the read permissions and STDIO setup.
 See [asynchronous sales exports and catalog imports](doc/async-operations.md) for the five operation tools and their permissions in OAuth and STDIO.
+
+### Product lookup and supplier deliveries
+
+On the merchant OAuth connector (`/mcp`), grant `catalog.read` for lookups and both `catalog.read` and `catalog.write` to receive deliveries. In STDIO, `plu_get` and `stock_receive` require `SHOPID` and a managed `KASH_PARTNER_API_KEY` with these permissions.
+
+The OAuth tool `data_list_products` returns the product ID, title and selling price, plus `barcode`, `stock` and `buyingPrice` when available. The detailed STDIO list keeps its original Web Services fields. Use `plu_get` with exactly one of `{"id":1234}` or `{"barcode":"0001234"}` to read a product directly. Preserve leading zeroes. If several products share a barcode, verify the product ID before continuing. Buying prices require the corresponding shop setting and licence.
+
+For a delivery without a Kash purchase order, enable article stock tracking and direct receipts in Purchases. Call `stock_receive` with the product IDs and the quantities delivered in each product’s stock unit.
+
+```json
+{
+  "supplier": "Example supplier",
+  "idempotencyKey": "delivery-20261216-01",
+  "items": [
+    { "productID": "1234", "quantity": 24 },
+    { "productID": "5678", "quantity": "1.25" }
+  ]
+}
+```
+
+Send 1–500 distinct products. Each positive quantity can have up to five decimal places, with a maximum of 999999999. Pieces (`unitID` 53) require whole numbers. A null stock means tracking is disabled for the shop. A stock of -1 indicates an untracked product. The first receipt starts tracking it from zero.
+
+Kash records the delivery in Purchases and returns `data.receiptID` and each product’s `previousStock`, `added` and `newStock`. A direct receipt leaves purchase orders and buying prices unchanged. The `stock` field of `plu_edit` sets an absolute total and can overwrite an intervening sale.
+
+Use a unique `idempotencyKey` per delivery. After a timeout, retry with the **same key and arguments**. A saved result returns `replayed: true`. If Kash reports `idempotency_conflict`, check the original receipt before continuing.
 
 ---
 

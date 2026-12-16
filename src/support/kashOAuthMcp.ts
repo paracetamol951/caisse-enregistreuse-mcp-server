@@ -13,6 +13,7 @@ import { registerOAuthDiscountVoucherTools } from '../tools/discountVouchers.js'
 import { registerOAuthLoyaltyGiftCardTools } from '../tools/loyaltyGiftCards.js';
 import { partnerApplicationScopes, partnerApplicationToolScopes, registerHostedPartnerApplicationTools } from '../tools/partnerApplications.js';
 import { registerOAuthPartnerReadTools } from '../tools/partnerReads.js';
+import { registerOAuthStockTools } from '../tools/stock.js';
 import { kashOAuthScopes, kashOAuthToolScopes, kashProductScope, registerKashOAuthWorkerTools, type KashOAuthGrant } from './kashOAuthTools.js';
 import { callPartnerRead, KashReadError } from './partnerReadTransport.js';
 
@@ -40,7 +41,10 @@ const introspectionResponse = z.discriminatedUnion('active', [
         ]).optional(),
     }),
 ]);
-const product = z.object({ id: z.string(), title: z.string(), price: z.string() });
+const product = z.object({
+    id: z.string(), title: z.string(), price: z.string(),
+    barcode: z.string().optional(), stock: z.string().nullable().optional(), buyingPrice: z.string().optional(),
+});
 const catalogResponse = z.object({
     items: z.array(product).max(50),
     nextCursor: z.string().nullable(),
@@ -48,6 +52,7 @@ const catalogResponse = z.object({
 const partnerCatalogPage = z.object({
     data: z.array(z.object({
         id: z.number().int().positive().safe(), name: z.string(), short_name: z.string(), price: z.string(),
+        barcode: z.string().optional(), stock_quantity: z.string().nullable().optional(), buying_price: z.string().optional(),
     })).max(50),
     pagination: z.object({ next_cursor: z.string().nullable() }),
 });
@@ -271,7 +276,7 @@ export function mountKashOAuthMcp(app: Express): void {
         const securitySchemes = [{ type: 'oauth2', scopes: [kashProductScope] }];
         server.registerTool('data_list_products', {
             title: 'List Kash products',
-            description: 'Lists products, their names and prices from the connected Kash shop. Use nextCursor to request the next page.',
+            description: 'List products, selling prices and, when available, barcodes, stock and buying prices. Use nextCursor to request the next page or plu_get for an exact barcode or ID.',
             inputSchema: {
                 limit: z.number().int().min(1).max(50).optional(),
                 cursor: z.string().regex(/^[1-9][0-9]{0,18}$/).optional(),
@@ -305,7 +310,10 @@ export function mountKashOAuthMcp(app: Express): void {
                             signal: AbortSignal.timeout(8000), redirect: 'error',
                         }));
                         const page = partnerCatalogPage.parse(raw);
-                        const items = page.data.map((item) => ({ id: String(item.id), title: item.name || item.short_name, price: item.price }));
+                        const items = page.data.map((item) => ({
+                            id: String(item.id), title: item.name || item.short_name, price: item.price,
+                            barcode: item.barcode, stock: item.stock_quantity, buyingPrice: item.buying_price,
+                        }));
                         const data = { items, nextCursor: page.pagination.next_cursor === null ? null : items.at(-1)?.id ?? null };
                         return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
                     } catch (error) {
@@ -331,6 +339,7 @@ export function mountKashOAuthMcp(app: Express): void {
         registerOAuthDiscountVoucherTools(server, { grant, issuer, serviceToken, challenge });
         registerOAuthLoyaltyGiftCardTools(server, { grant, issuer, serviceToken, challenge });
         registerOAuthPartnerReadTools(server, { grant, issuer, serviceToken, challenge });
+        registerOAuthStockTools(server, { grant, issuer, serviceToken, challenge });
     }
 
     const parseMcpJson = express.json({ limit: mcpRequestBodyLimit });

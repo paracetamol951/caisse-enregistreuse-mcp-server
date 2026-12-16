@@ -53,7 +53,10 @@ Department Group → Department → Product (PLU)
 - stock: current inventory quantity
 - stockAlert: threshold that triggers a low-stock alert
 - consumptionDate: expiry or best-before date (ISO format recommended)
-- Stock is decremented automatically when a sale is validated.
+- Stock debit timing depends on shop settings. A stock of -1 means the product is untracked.
+- Use plu_get with the exact barcode as text or a product ID. Resolve ambiguous barcodes before receiving a delivery.
+- When available, stock_receive adds a direct delivery to Purchases. Reuse the same idempotencyKey and arguments on retry.
+- The stock field in plu_edit replaces the current total and can overwrite an intervening sale.
 - Monitor free plan limit: max 500 products total.
 
 ### Accounting

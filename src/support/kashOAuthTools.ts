@@ -14,6 +14,7 @@ import { cartQuoteScope, cartQuoteToolName } from '../tools/cartQuote.js';
 import { discountVoucherToolScopes } from '../tools/discountVouchers.js';
 import { loyaltyGiftCardToolScopes } from '../tools/loyaltyGiftCards.js';
 import { accountingTransmissionsScope, invoiceDocumentsScope, invoiceDocumentsToolName, salesSummaryScope, salesSummaryToolName } from '../tools/partnerReads.js';
+import { stockToolScopes } from '../tools/stock.js';
 import { mailboxScopes, mailboxTools, registerKashMailboxTools } from './kashOAuthMailboxTools.js';
 import { withKashOAuthWorker, type WorkerMethod } from './kashOAuthWorker.js';
 import { callPartnerRead, KashReadError, partnerReadPlan } from './partnerReadTransport.js';
@@ -98,6 +99,8 @@ export const kashProductScope = 'catalog.read';
 
 export function kashOAuthToolScopes(name: string, args?: unknown): Scope[] {
     if (name === 'data_list_products') return [kashProductScope];
+    const stockScopes = stockToolScopes(name);
+    if (stockScopes.length) return stockScopes;
     if (name === cartQuoteToolName) return [cartQuoteScope];
     const discountVoucherScopes = discountVoucherToolScopes(name);
     if (discountVoucherScopes.length) return discountVoucherScopes;
