@@ -1,0 +1,459 @@
+diff --git a/src/tools/inventory.ts b/src/tools/inventory.ts
+--- a/src/tools/inventory.ts
++++ b/src/tools/inventory.ts
+@@ -53,7 +53,25 @@
+     unit_id: z.number().int(), name: z.string(), tracked: z.boolean(), quantity: decimal.nullable(),
+     stock_threshold: decimal.nullable(), stock_status: status, alert: z.boolean().nullable(),
+     observed_at: timestamp, version: z.string().regex(/^[a-f0-9]{64}$/),
++    stock_version: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional()
++        .describe('Use this stock version for inventory_adjust. Null when tracking or the movement journal is unavailable.'),
++});
++
++const kind = z.enum(['product', 'material']);
++const origin = z.enum(['sale', 'return', 'receipt', 'receipt_correction', 'receipt_cancel', 'production',
++    'production_correction', 'production_cancel', 'opening', 'adjustment', 'import', 'unknown']);
++const digits = z.string().regex(/^[0-9]+$/);
++const movement = z.object({
++    id: digits, kind, stock_id: digits, occurred_at: timestamp, origin,
++    event_type: z.enum(['created', 'deleted', 'quantity', 'tracking_enabled', 'tracking_disabled', 'unit_changed']),
++    document_type: z.enum(['order', 'receipt', 'production', 'opening']).nullable(),
++    document_id: digits.nullable(), actor_id: digits.nullable(),
++    quantity_before: decimal.nullable(), quantity_after: decimal.nullable(), delta: decimal.nullable(),
++    unit_before: z.string().nullable(), unit_after: z.string().nullable(),
++});
++const coverage = z.object({
++    status: z.enum(['complete', 'partial', 'unavailable']), started_at: timestamp.nullable(),
++    as_of: timestamp, timezone: z.string(),
+-    stock_version: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),
+ });
+
+ export const inventoryTools = [
+@@ -82,7 +100,7 @@
+             };
+         }, read),
+     definePartnerTool('inventory_balances', 'Read current Kash product stock',
++        'Read observed quantities, tracking, alerts and stock versions. Optionally include outstanding quantities from purchase orders separately.',
+-        'Read current quantities, tracking, alerts and the version of each balance. Optionally include outstanding quantities from purchase orders separately.',
+         ['catalog.read'], {
+             ...filters, includeExpected: z.boolean().optional().describe('Include expected_quantity. Requires purchase_orders.read and active restocking.'),
+             ...partnerPaging,
+@@ -95,10 +113,28 @@
+             }, page: paging, errorMessages,
+             projection: z.object(page(includeExpected ? balance.extend({ expected_quantity: decimal }) : balance)),
+         }), read),
++    definePartnerTool('inventory_movements', 'Review Kash stock movements',
++        'List recorded movements newest first. Check coverage before drawing conclusions. A partial or unavailable history cannot prove there were no changes. Document and actor IDs depend on permissions.',
++        ['reports.read'], {
++            kind: kind.optional().describe('Defaults to product. Materials require materials.read and active Purchases.'),
++            productID: inventoryID.optional(), materialID: inventoryID.optional(), origin: origin.optional(), from, to, ...partnerPaging,
++        }, { ...page(movement), coverage }, ({ kind = 'product', productID, materialID, origin, from, to, ...paging }) => {
++            if (kind === 'product' ? materialID !== undefined : productID !== undefined) {
++                return { error: 'Use productID for product movements or materialID for material movements.' };
++            }
++            if (from && to && from >= to) return { error: 'from must precede to.' };
++            return {
++                path: '/inventory/movements', query: { kind, product_id: productID, material_id: materialID, origin, from, to },
++                page: paging, errorMessages,
++            };
++        }, { ...read, scopeAlternatives: [['reports.read', 'catalog.read'], ['reports.read', 'materials.read']] }),
+ ];
+
+ export function additionalInventoryScopes(name: string, args: unknown) {
+     const input = args && typeof args === 'object' ? args : {};
++    if (name === 'inventory_movements') {
++        return 'kind' in input && input.kind === 'material' ? ['materials.read'] as const : ['catalog.read'] as const;
++    }
+     if (name === 'product_list' && 'fields' in input && Array.isArray(input.fields) && input.fields.includes('buying_price')) {
+         return ['purchase_costs.read'] as const;
+     }
+diff --git a/src/tools/merchantWrites.ts b/src/tools/merchantWrites.ts
+--- a/src/tools/merchantWrites.ts
++++ b/src/tools/merchantWrites.ts
+@@ -13,6 +13,7 @@
+ import { operationsTools } from './operations.js';
+ import { webshopTools } from './webshop.js';
+ import { shipmentTools } from './shipments.js';
++import { inventoryCountTools } from './inventoryCounts.js';
+ import { productWriteAdditionalScopes, productWriteTools } from './productWrites.js';
+ import { documentDispatchTools } from './documentDispatches.js';
+
+@@ -84,7 +85,7 @@
+     ...operationsTools,
+     ...webshopTools,
+     ...shipmentTools,
++    ...inventoryCountTools, ...productWriteTools, ...documentDispatchTools,
+-    ...productWriteTools, ...documentDispatchTools,
+     definePartnerTool('customer_create', 'Create a customer in Kash',
+         'Search for duplicates with customer_list first. Confirm the identity and contact fields. This returns the saved customer and version.',
+         customerScopes, { ...confirmed, external_id, fields: createFields },
+diff --git a/tests/stock.test.mjs b/tests/stock.test.mjs
+--- a/tests/stock.test.mjs
++++ b/tests/stock.test.mjs
+@@ -43,7 +43,7 @@
+         return client;
+     }
+
++    const names = ['plu_get', 'stock_receive', 'product_list', 'inventory_balances', 'inventory_movements'];
+-    const names = ['plu_get', 'stock_receive', 'product_list', 'inventory_balances'];
+     const legacy = await connect({ APIKEY: '0'.repeat(40) });
+     assert.ok((await legacy.listTools()).tools.every(tool => !names.includes(tool.name)));
+     const client = await connect({ KASH_PARTNER_API_KEY: key });
+@@ -166,7 +166,7 @@
+     assert.ok(!JSON.stringify(unavailable).includes(key));
+ });
+
++test('STDIO validates catalogue projections, stock filters and history coverage', async t => {
+-test('STDIO validates catalogue projections, stock filters and current balances', async t => {
+     const { legacy, client, calls, key, reply } = await setup(t);
+     const exportRow = { id: '21', nomlong: 'Café', idrayon: '0', alerteqte: '0', deptID: '0', deptName: null,
+         stockAlert: null, stockThreshold: '5.00', stockThresholdSource: 'default' };
+@@ -183,6 +183,8 @@
+             { q: 'a'.repeat(121) }, { q: 'a\nb' }, { internalReference: 'a'.repeat(256) }, { barcode: 123 }, { barcode: 'AB\x00' },
+             { expiryFrom: '2026-02-29' }, { expiryFrom: '2026-03-03', expiryTo: '2026-03-03' }, { limit: 201 }],
+         inventory_balances: [{ includeExpected: 'true' }, { atOrBelowThreshold: 1 }, { supplierID: 0 }, { departmentID: -1 }, { shop_id: 7 }, { stockStatus: 'all' }],
++        inventory_movements: [{ materialID: 44 }, { kind: 'product', productID: 2, materialID: 44 },
++            { kind: 'material', productID: 2 }, { origin: 'buy' }, { from: '2026-02-01', to: '2026-01-31' }, { cursor: 'bad' }],
+     })) {
+         for (const args of cases) assert.equal((await call(name, args)).isError, true, name + ' ' + JSON.stringify(args));
+     }
+@@ -231,7 +233,7 @@
+         product_id: 21, department_id: 0, supplier_id: 13, unit_id: 53, name: 'Café', tracked: true, quantity: '4.00000',
+         stock_threshold: '5', stock_status: 'low', alert: true, observed_at: '2026-02-01T04:20:00Z', version: 'a'.repeat(64),
+     };
++    const expected = { ...balance, expected_quantity: '2' };
+-    const expected = { ...balance, expected_quantity: '2', stock_version: null };
+     const atLimit = { ...balance, department_id: 7, department_name: 'Boissons', stock_threshold_source: 'product',
+         stock_threshold_override: '5', stock_status: 'ok', quantity: '5', alert: false };
+     await check('inventory_balances', { atOrBelowThreshold: true }, '/inventory/balances',
+@@ -241,5 +243,20 @@
+     await check('inventory_balances', { ...search, includeExpected: true }, '/inventory/balances',
+         { ...query, product_id: '21', include_expected: 'true' }, page(expected));
+     await check('inventory_balances', { includeExpected: false }, '/inventory/balances',
++        { include_expected: 'false' }, page(expected), page(balance));
++
++    const period = { from: '2026-02-01', to: '2026-03-01', origin: 'production_correction', cursor };
++    const coverage = { status: 'partial', started_at: '2026-02-05T05:00:00Z', as_of: '2026-03-01T09:00:00Z', timezone: 'Europe/Paris' };
++    const movement = {
++        id: '12345678901234567890', kind: 'material', stock_id: '7', occurred_at: '2026-02-12T10:00:00Z',
++        origin: period.origin, event_type: 'quantity', document_type: 'production', document_id: null, actor_id: null,
++        quantity_before: '2', quantity_after: '1.5', delta: '-0.5', unit_before: 'kg', unit_after: 'kg',
++    };
++    await check('inventory_movements', { ...period, kind: 'material', materialID: '7' }, '/inventory/movements',
++        { ...period, kind: 'material', material_id: '7' }, { ...page(movement), coverage });
++    await check('inventory_movements', { productID: 21 }, '/inventory/movements', { kind: 'product', product_id: '21' },
++        { ...page(), coverage: { ...coverage, status: 'unavailable', started_at: null } });
++    reply(page());
++    assert.equal((await call('inventory_movements', {})).isError, true);
++    assert.equal(calls.shift().path, '/inventory/movements');
+-        { include_expected: 'false' }, page(expected), page({ ...balance, stock_version: null }));
+ });
+diff --git a/tests/oauth-mcp.test.mjs b/tests/oauth-mcp.test.mjs
+--- a/tests/oauth-mcp.test.mjs
++++ b/tests/oauth-mcp.test.mjs
+@@ -58,6 +58,7 @@
+     const inventoryReads = [];
+     const reportReads = [];
+     const detailed = detailedCalls('31');
++    const coverage = { status: 'unavailable', started_at: null, as_of: '2026-03-01T10:00:00Z', timezone: 'Europe/Paris' };
+     const readScopes = {
+         shop_get_capabilities: [], customer_list: ['customers.read'], customer_get: ['customers.read'],
+         order_list: ['sales.read'], order_get: ['sales.read'], payment_list: ['sales.read', 'payments.read'],
+@@ -199,13 +200,14 @@
+             return detail[0] === 'order_document_download'
+                 ? new Response(pdfBytes, { headers: pdfHeaders }) : Response.json(detail[4]);
+         }
++        if (target.pathname.startsWith('/api/partner/v1/inventory/')
+-        if (target.pathname === '/api/partner/v1/inventory/balances'
+             || (target.pathname === '/api/partner/v1/products' && target.searchParams.has('fields'))) {
+             assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+             assert.equal(options.redirect, 'error');
+             assert.equal(options.method, 'GET');
+             inventoryReads.push([target.pathname, Object.fromEntries(target.searchParams)]);
++            return Response.json({ data: [], pagination: { next_cursor: null },
++                ...(target.pathname.endsWith('/movements') ? { coverage } : {}) });
+-            return Response.json({ data: [], pagination: { next_cursor: null } });
+         }
+         if (target.pathname === '/api/partner/v1/payments' || target.pathname === '/api/partner/v1/orders') {
+             assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+@@ -455,6 +457,7 @@
+         const catalogWrite = ['catalog.write', 'catalog.read'];
+         const docs = ['sales.read', 'invoices.read', 'customers.read'];
+         const extensions = {
++            inventory_count_preview: ['catalog.read'], inventory_count_create: catalogWrite, inventory_adjust: catalogWrite,
+             product_unit_list: ['catalog.read'], product_options: ['catalog.read'], product_dependencies: ['catalog.read'],
+             product_create: catalogWrite, product_update: catalogWrite, product_archive: catalogWrite,
+             order_dispatch_preview: docs, order_dispatch: [...docs, 'invoices.send'], document_dispatch_get: docs,
+@@ -464,7 +467,7 @@
+             assert.deepEqual(tools.find(tool => tool.name === name)?.securitySchemes, [{ type: 'oauth2', scopes }], name);
+         }
+         assert.ok(tools.some(tool => tool.name === 'export_data_async'));
++        const expectedToolCount = 112 + Object.keys(extensions).length + 1 + merchantCases.length + Object.keys(timelineScopes).length + materialAndExpenseTools.length
+-        const expectedToolCount = 111 + Object.keys(extensions).length + 1 + merchantCases.length + Object.keys(timelineScopes).length + materialAndExpenseTools.length
+             + Object.keys(productionAndDispatchScopes).length + Object.keys(readScopes).length + Object.keys(agendaScopes).length;
+         assert.equal(tools.length, expectedToolCount);
+         for (const { name, scopes, key } of merchantCases) {
+@@ -523,6 +526,10 @@
+         assert.equal(tools.some(tool => /otp|\blogin\b/i.test(tool.name)), false);
+         assert.equal(toolByName.account_edit.inputSchema.properties.yavinSecret, undefined);
+         assert.equal(toolByName.order_create.inputSchema.properties.idUser, undefined);
++        assert.deepEqual(toolByName.inventory_movements.securitySchemes, [
++            { type: 'oauth2', scopes: ['reports.read', 'catalog.read'] },
++            { type: 'oauth2', scopes: ['reports.read', 'materials.read'] },
++        ]);
+         assert.deepEqual(toolByName.stock_receive.securitySchemes, [{ type: 'oauth2', scopes: ['catalog.read', 'catalog.write'] }]);
+         assert.equal(toolByName.stock_receive.annotations.readOnlyHint, false);
+         assert.equal(toolByName.stock_receive.annotations.destructiveHint, true);
+@@ -633,6 +640,7 @@
+         await claudeChallenge('order_dispatch', {}, 'sales.read invoices.read customers.read invoices.send');
+         await claudeChallenge('product_create', { fields: { buying_price: '1.00' } }, 'catalog.write catalog.read purchase_costs.read purchase_costs.write');
+         catalogAccess = 'catalog.read';
++        await claudeChallenge('inventory_count_create', {}, 'catalog.write catalog.read');
+         catalogAccess = 'catalog.read catalog.write';
+         assert.equal(toolByName.order_dispatch.annotations.openWorldHint, true);
+         await claudeChallenge('order_document_download', { orderID: 100, documentID: 'quote' }, 'sales.read invoices.read');
+@@ -643,6 +651,8 @@
+         const conditional = [
+             ['product_list', { departmentID: 7, atOrBelowThreshold: true, fields: ['name', 'department_name', 'buying_price'] }, 'catalog.read purchase_costs.read'],
+             ['inventory_balances', { includeExpected: true, atOrBelowThreshold: false }, 'catalog.read purchase_orders.read'],
++            ['inventory_movements', {}, 'reports.read catalog.read'],
++            ['inventory_movements', { kind: 'material' }, 'reports.read materials.read'],
+         ];
+         for (const [name, args, scopes] of conditional) await claudeChallenge(name, args, scopes);
+         shopClient = chatGptClient;
+@@ -674,11 +684,13 @@
+         for (const [name, args, scopes] of conditional) {
+             catalogAccess = scopes;
+             const response = (await (await toolsCall(name, args)).json()).result;
++            assert.deepEqual(response.structuredContent, name === 'inventory_movements' ? { ...page, coverage } : page, name);
+-            assert.deepEqual(response.structuredContent, page, name);
+         }
+         assert.deepEqual(inventoryReads, [
+             ['/api/partner/v1/products', { shop_id: '31', department_id: '7', at_or_below_threshold: 'true', fields: 'name,department_name,buying_price' }],
+             ['/api/partner/v1/inventory/balances', { shop_id: '31', include_expected: 'true', at_or_below_threshold: 'false' }],
++            ['/api/partner/v1/inventory/movements', { shop_id: '31', kind: 'product' }],
++            ['/api/partner/v1/inventory/movements', { shop_id: '31', kind: 'material' }],
+         ]);
+         catalogAccess = 'reports.read invoices.read';
+         for (const [name, args, path, query, expected] of detailed) {
+diff --git a/tests/catalog-writes-e2e.mjs b/tests/catalog-writes-e2e.mjs
+--- a/tests/catalog-writes-e2e.mjs
++++ b/tests/catalog-writes-e2e.mjs
+@@ -42,7 +42,16 @@
+     assert.equal(dependencies.data.can_archive, true);
+     await apply('product_archive', { product_id, expected_version: dependencies.data.version });
+
++    const line = { product_id: 200, unit_id: 1, quantity: '12' };
++    const plan = await call('inventory_count_preview', { lines: [line] });
++    assert.equal(plan.data.lines[0].delta, '0.50');
++    await apply('inventory_count_create', { lines: [line], reason: 'E2E count', expected_version: plan.data.version });
++    const next = await call('inventory_count_preview', { lines: [line] });
++    const adjusted = await apply('inventory_adjust', {
++        product_id: 200, unit_id: 1, delta: '-0.75', expected_version: next.data.lines[0].version, reason: 'loss',
++    });
++    assert.equal(adjusted.lines[0].quantity_after, '11.25');
++    console.log('PASS 9 catalog and inventory tools and 5 replays over STDIO to local PHP.');
+-    console.log('PASS 6 catalog tools and 3 replays over STDIO to local PHP.');
+ } finally {
+     await client.close();
+ }
+diff --git a/src/tools/inventoryCounts.ts b/src/tools/inventoryCounts.ts
+new file mode 100644
+--- /dev/null
++++ b/src/tools/inventoryCounts.ts
+@@ -0,0 +1,89 @@
++import { z } from 'zod';
++import { definePartnerTool } from '../support/partnerDomainTools.js';
++
++const id = z.number().int().positive().safe();
++const version = z.string().regex(/^[a-f0-9]{64}$/);
++const decimal = z.string().regex(/^-?[0-9]+(?:\.[0-9]{1,6})?$/);
++const unit = id.describe('Use the exact unit_id from inventory_balances. Unit 53 requires whole pieces.');
++const text = (max: number) => z.string().min(1).max(max).regex(/^[^\x00-\x1f\x7f<>]+$/)
++    .refine(value => value.trim() !== '', 'Enter a nonempty value.');
++const normalized = (value: string) => value.replace(/^\+/, '').replace(/^(-?)0+(?=[0-9])/, '$1')
++    .replace(/(\.[0-9]*?)0+$/, '$1').replace(/\.$/, '');
++const validUnit = (unitId: number, value: string) => unitId !== 53 || !normalized(value).includes('.');
++const lines = z.array(z.strictObject({
++    product_id: id, unit_id: unit,
++    quantity: z.string().regex(/^[0-9]{1,9}(?:\.[0-9]{1,5})?$/)
++        .describe('Physical quantity as a decimal string. Use "0" for an empty shelf. Omit uncounted products.'),
++}).refine(item => validUnit(item.unit_id, item.quantity), 'Count whole pieces for unit 53.'))
++    .min(1).max(100).refine(items => new Set(items.map(item => item.product_id)).size === items.length,
++        'Count each product only once.');
++const counted = z.object({
++    product_id: id, unit_id: id, quantity_before: decimal, quantity_after: decimal, delta: decimal, version,
++});
++const plan = z.object({ version, lines: z.array(counted).min(1).max(100) });
++const receipt = plan.extend({ id, reason: text(255), document_reference: text(120).nullable() });
++const replayed = z.boolean();
++const confirmed = {
++    confirm: z.literal(true).describe('Only after the user confirms the exact stock changes for this shop.'),
++    idempotency_key: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}$/)
++        .describe('Use a new key per change and retry only with the same key and arguments.'),
++};
++const scopes = ['catalog.write', 'catalog.read'] as const;
++const change = { strict: true, mutation: true };
++const errorMessages = {
++    version_conflict: 'Read inventory_balances or run inventory_count_preview again and confirm the revised changes.',
++    idempotency_conflict: 'This key was already used. Check the original operation before proceeding.',
++    stock_disabled: 'Check the connected shop’s stock settings.',
++    stock_policy_conflict: 'Check the shop’s stock settings and repeat the stock read.',
++    stock_untracked: 'Only tracked products can be counted or adjusted. Check inventory_balances.',
++    insufficient_stock: 'The adjustment would make stock negative. Review inventory_balances.',
++    unit_conflict: 'Check the product unit_id in inventory_balances and enter the quantity in that unit.',
++    journal_unavailable: 'Check the article movement journal with the shop administrator.',
++    stock_storage_mismatch: 'The exact movement could not be recorded. Check the product quantity and unit.',
++    invalid_quantity: 'Check the quantity, sign and unit. Unit 53 requires whole pieces.',
++};
++
++function matchesCount(requested: z.infer<typeof lines>) {
++    const ordered = [...requested].sort((a, b) => a.product_id - b.product_id);
++    return (data: z.infer<typeof plan>) => data.lines.length === ordered.length && data.lines.every((line, i) =>
++        line.product_id === ordered[i].product_id && line.unit_id === ordered[i].unit_id
++        && normalized(line.quantity_after) === normalized(ordered[i].quantity));
++}
++
++export const inventoryCountTools = [
++    definePartnerTool('inventory_count_preview', 'Preview a physical count in Kash',
++        'Compare tracked products with physical quantities without changing stock. Review each delta. Keep data.version for inventory_count_create.',
++        ['catalog.read'], { lines }, { data: plan }, body => ({
++            path: '/inventory-counts/preview', body, errorMessages,
++            projection: z.object({ data: plan.refine(matchesCount(body.lines)) }),
++        }), { strict: true }),
++    definePartnerTool('inventory_count_create', 'Apply a confirmed physical count',
++        'After inventory_count_preview, confirm the differences and send the same counted lines with a reason. Only listed products are affected.',
++        scopes, { ...confirmed, lines, reason: text(255),
++            expected_version: version.describe('Copy data.version from inventory_count_preview for this entire count.') },
++        { data: receipt, replayed }, ({ idempotency_key, ...body }) => ({
++            path: '/inventory-counts', body, idempotencyKey: idempotency_key, errorMessages,
++            projection: z.object({ data: receipt.refine(matchesCount(body.lines)).refine(data =>
++                data.version === body.expected_version && data.reason === body.reason.trim() && data.document_reference === null), replayed }),
++        }), change),
++    definePartnerTool('inventory_adjust', 'Record product breakage, loss or a stock correction',
++        'Review inventory_balances and confirm a signed change to one tracked product. Supplier deliveries must use the purchase receipt workflow.',
++        scopes, { ...confirmed, product_id: id, unit_id: unit, reason: z.enum(['breakage', 'loss', 'correction']),
++            delta: z.string().regex(/^[+-]?[0-9]{1,9}(?:\.[0-9]{1,5})?$/).refine(value => /[1-9]/.test(value), 'Use a nonzero delta.')
++                .describe('Negative for breakage and loss. Corrections can increase or decrease stock.'),
++            document_reference: text(120).optional(),
++            expected_version: version.describe('Copy stock_version from inventory_balances or the line version from inventory_count_preview.') },
++        { data: receipt, replayed }, ({ idempotency_key, ...body }) => {
++            if (!validUnit(body.unit_id, body.delta)) return { error: 'Use whole pieces for unit 53.' };
++            if (body.reason !== 'correction' && !body.delta.startsWith('-')) return { error: 'Use a negative delta for breakage or loss.' };
++            return {
++                path: '/inventory/adjustments', body, idempotencyKey: idempotency_key, errorMessages,
++                projection: z.object({ data: receipt.refine(data => {
++                    const [line] = data.lines;
++                    return data.lines.length === 1 && data.version === body.expected_version && line.version === body.expected_version
++                        && data.reason === body.reason && data.document_reference === (body.document_reference?.trim() ?? null)
++                        && line.product_id === body.product_id && line.unit_id === body.unit_id && normalized(line.delta) === normalized(body.delta);
++                }), replayed }),
++            };
++        }, change),
++];
+diff --git a/tests/inventory-counts.test.mjs b/tests/inventory-counts.test.mjs
+new file mode 100644
+--- /dev/null
++++ b/tests/inventory-counts.test.mjs
+@@ -0,0 +1,102 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { Client } from '@modelcontextprotocol/sdk/client/index.js';
++import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
++import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
++import { registerOAuthPartnerTools, registerStdioPartnerTools } from '../src/support/partnerDomainTools.ts';
++import { inventoryCountTools } from '../src/tools/inventoryCounts.ts';
++
++test('Physical counts and stock adjustments require an exact confirmed plan over MCP', async t => {
++    const key = 'kash_' + '1'.repeat(64);
++    const base = 'http://127.0.0.1:49100';
++    const env = { KASH_PARTNER_API_KEY: key, SHOPID: '42', API_BASE: base };
++    const previous = Object.fromEntries(Object.keys(env).map(k => [k,process.env[k]]));
++    Object.assign(process.env, env);
++    t.after(() => {
++        for (const [k,v] of Object.entries(previous)) {
++            if (v === undefined) delete process.env[k];
++            else process.env[k] = v;
++        }
++    });
++    let payload, status = 200;
++    const calls = [];
++    t.mock.method(globalThis, 'fetch', async (url, opts) => {
++        calls.push({ url: String(url), method: opts.method, key: opts.headers['Idempotency-Key'],
++            auth: opts.headers.Authorization, token: opts.headers['X-Kash-Mcp-Token-Ref'], body: JSON.parse(opts.body) });
++        return Response.json(payload, { status });
++    });
++    async function connect(scopes) {
++        const server = new McpServer({ name: 'local-stock', version: '1' });
++        if (scopes) registerOAuthPartnerTools(server, inventoryCountTools, {
++            issuer: base, serviceToken: 'local', grant: { shopId: '42', tokenRef: 'ref', scopes: new Set(scopes) },
++            challenge: (_, error) => error,
++        });
++        else registerStdioPartnerTools(server, inventoryCountTools);
++        const client = new Client({ name: 'local-client', version: '1' });
++        const [left, right] = InMemoryTransport.createLinkedPair();
++        await server.connect(right);
++        await client.connect(left);
++        t.after(async () => { await client.close(); await server.close(); });
++        const tools = (await client.listTools()).tools;
++        assert.equal(tools.length, 3);
++        for (const tool of tools) {
++            assert.equal(tool.annotations.readOnlyHint, tool.name === 'inventory_count_preview');
++            assert.equal(tool.annotations.idempotentHint, true);
++            assert.equal(tool.inputSchema.additionalProperties, false);
++        }
++        return (name, args) => client.callTool({ name, arguments: args });
++    }
++    const version = 'a'.repeat(64), stock = 'b'.repeat(64);
++    const item = { product_id: 7, unit_id: 53 };
++    const lines = [{ ...item, quantity: '0' }];
++    const compared = { ...item, version: stock, quantity_before: '2.00', quantity_after: '0.00', delta: '-2.00' };
++    const preview = { data: { version, lines: [compared] } };
++    const create = { lines, reason: 'Audit', expected_version: version, confirm: true };
++    const adjust = { ...item, delta: '-2', reason: 'loss', document_reference: 'L-10', expected_version: stock, confirm: true };
++    const idempotency_key = 'inventory-check';
++    const readOnly = await connect(['catalog.read']);
++    const refused = await readOnly('inventory_adjust', { ...adjust, idempotency_key });
++    assert.equal(refused.isError, true);
++    assert.deepEqual(refused._meta['mcp/www_authenticate'], ['insufficient_scope']);
++    for (const oauth of [true,false]) {
++        const call = await connect(oauth ? ['catalog.read','catalog.write'] : undefined);
++        for (const [name,args] of [
++            ['inventory_count_preview', { lines: [item] }],
++            ['inventory_count_preview', { lines: [{ ...item, quantity: '1.1' }] }],
++            ['inventory_count_preview', { lines: [...lines,...lines] }],
++            ['inventory_count_create', { ...create, confirm: false, idempotency_key }],
++            ['inventory_count_create', create],
++            ['inventory_adjust', { ...adjust, delta: '2', idempotency_key }],
++            ['inventory_adjust', { ...adjust, delta: '-0.00', idempotency_key }],
++            ['inventory_adjust', { ...adjust, shop_id: 99, idempotency_key }],
++        ]) assert.equal((await call(name, args)).isError, true, name);
++        assert.equal(calls.length, 0);
++        const receipt = { data: { ...preview.data, id: 8, reason: 'Audit', document_reference: null }, replayed: false };
++        const changed = { data: { ...receipt.data, version: stock, reason: 'loss', document_reference: 'L-10' }, replayed: true };
++        for (const [name,path,body,response] of [
++            ['inventory_count_preview','/inventory-counts/preview',{ lines },preview],
++            ['inventory_count_create','/inventory-counts',create,receipt],
++            ['inventory_adjust','/inventory/adjustments',adjust,changed],
++        ]) {
++            payload = structuredClone(response);
++            payload.data.lines[0].movement_id = 'hidden';
++            status = response === receipt ? 201 : 200;
++            const result = await call(name, body.confirm ? { ...body, idempotency_key } : body);
++            assert.deepEqual(result.structuredContent, response, JSON.stringify(result.content));
++            assert.deepEqual(calls.shift(), {
++                url: base + '/api/partner/v1' + path + '?shop_id=42', method: 'POST', body,
++                key: body.confirm ? idempotency_key : undefined, auth: 'Bearer ' + (oauth ? 'local' : key),
++                token: oauth ? 'ref' : undefined,
++            });
++        }
++        payload.data.lines[0].product_id = 8;
++        assert.equal((await call('inventory_adjust', { ...adjust, idempotency_key })).isError, true);
++        calls.shift();
++        status = 409;
++        payload = { error: { code: 'version_conflict', message: 'private' } };
++        const stale = await call('inventory_count_create', { ...create, idempotency_key });
++        assert.match(stale.content[0].text, /inventory_count_preview/);
++        assert.doesNotMatch(stale.content[0].text, /private/);
++        calls.shift();
++    }
++});
