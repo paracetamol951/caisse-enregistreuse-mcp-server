@@ -45,7 +45,19 @@ function toolElementLimit(messages: unknown[], partner: boolean) {
 
 const serverInfo = { name: 'kash-catalog', version: '1.0.0' };
 const claudeClientId = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
-const discoveryMethods = new Set(['initialize', 'notifications/initialized', 'tools/list', 'ping']);
+const discoveryMethods = new Set([
+    'initialize', 'notifications/initialized', 'tools/list', 'ping',
+    'resources/list', 'resources/templates/list',
+]);
+const publicGuideUris = {
+    merchantOAuth: new Set(guidePages('merchantOAuth').map(page => page.uri)),
+    partner: new Set(guidePages('partner').map(page => page.uri)),
+};
+// Never echo arbitrary client strings, resource URIs or tool arguments in authentication logs.
+const loggedMethods = new Set([
+    ...discoveryMethods, 'server/discover', 'tools/call', 'resources/read',
+    'resources/subscribe', 'resources/unsubscribe', 'prompts/list', 'prompts/get', 'completion/complete',
+]);
 const introspectionResponse = z.discriminatedUnion('active', [
     z.object({ active: z.literal(false) }),
     z.object({
@@ -266,6 +278,11 @@ export function mountKashOAuthMcp(app: Express): void {
             + (scopes.length ? ', scope="' + scopes.join(' ') + '"' : '')
             + (error ? ', error="' + error + '", error_description="Authorize access to Kash to continue"' : '');
         function reject(status: number, scopes: string[], error?: string): void {
+            if (status === 401) {
+                const message = messages[protectedIndex === -1 ? 0 : protectedIndex];
+                const method = (message as { method?: unknown } | null)?.method;
+                console.warn('Kash MCP 401', typeof method === 'string' && loggedMethods.has(method) ? method : 'unknown');
+            }
             res.set('WWW-Authenticate', challenge(scopes, error)).status(status).json({ error: error ?? 'unauthorized' });
         }
         if (!serviceToken) {
@@ -280,8 +297,12 @@ export function mountKashOAuthMcp(app: Express): void {
         const request = await toWebRequest(req, req.body, { maxRequestBodySize: mcpRequestBodyLimit });
         const modern = !(await isLegacyRequest(request, req.body));
         const messages: unknown[] = Array.isArray(req.body) ? req.body : [req.body];
-        const protectedRequest = messages.some((message) => {
-            const method = (message as { method?: unknown } | null)?.method;
+        const profile = partner ? 'partner' : 'merchantOAuth';
+        const protectedIndex = messages.findIndex(message => {
+            const { method, params } = (message ?? {}) as { method?: unknown; params?: { uri?: unknown } };
+            if (method === 'resources/read') {
+                return typeof params?.uri !== 'string' || !publicGuideUris[profile].has(params.uri);
+            }
             return typeof method === 'string' && !discoveryMethods.has(method)
                 && !(modern && method === 'server/discover');
         });
@@ -289,7 +310,7 @@ export function mountKashOAuthMcp(app: Express): void {
         const auth = req.get('Authorization');
         let grant: KashOAuthGrant | undefined;
         let partnerEnvironment: 'test' | 'production' | undefined;
-        if (protectedRequest || auth) {
+        if (protectedIndex !== -1 || auth) {
             const token = parseBearer(auth, partner);
             if (!token) {
                 reject(401, scopes, auth ? 'invalid_token' : undefined);
@@ -321,7 +342,6 @@ export function mountKashOAuthMcp(app: Express): void {
             grant = { scopes: granted, tokenRef: authResult.token_ref, shopId: authResult.shop_id };
         }
 
-        const profile = partner ? 'partner' : 'merchantOAuth';
         function registry(authorization?: KashOAuthGrant): McpServer {
             const server = new McpServer(partner ? { ...serverInfo, name: 'kash-partner-application' } : serverInfo, {
                 maxToolInputElements: toolElementLimit(messages, partner),
