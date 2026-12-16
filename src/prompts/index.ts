@@ -63,7 +63,7 @@ Steps:
         'daily-report',
         {
             title: 'Get daily sales report',
-            description: 'Retrieve and summarise the sales report for a given date or today.',
+            description: 'Retrieve and summarise the sales report for a given date, defaulting to yesterday.',
             argsSchema: {
                 date: z.string().optional().describe('Date in YYYY-MM-DD format. Leave empty for yesterday\'s report.'),
             },

@@ -14,6 +14,8 @@ import { cartQuoteScope, cartQuoteToolName } from '../tools/cartQuote.js';
 import { discountVoucherToolScopes } from '../tools/discountVouchers.js';
 import { loyaltyGiftCardToolScopes } from '../tools/loyaltyGiftCards.js';
 import { accountingTransmissionsScope, invoiceDocumentsScope, invoiceDocumentsToolName, salesSummaryScope, salesSummaryToolName } from '../tools/partnerReads.js';
+import { timelineToolScopes } from '../tools/timeline.js';
+import { stockToolScopes } from '../tools/stock.js';
 import { mailboxScopes, mailboxTools, registerKashMailboxTools } from './kashOAuthMailboxTools.js';
 import { withKashOAuthWorker, type WorkerMethod } from './kashOAuthWorker.js';
 import { callPartnerRead, KashReadError, partnerReadPlan } from './partnerReadTransport.js';
@@ -98,6 +100,8 @@ export const kashProductScope = 'catalog.read';
 
 export function kashOAuthToolScopes(name: string, args?: unknown): Scope[] {
     if (name === 'data_list_products') return [kashProductScope];
+    const stockScopes = stockToolScopes(name);
+    if (stockScopes.length) return stockScopes;
     if (name === cartQuoteToolName) return [cartQuoteScope];
     const discountVoucherScopes = discountVoucherToolScopes(name);
     if (discountVoucherScopes.length) return discountVoucherScopes;
@@ -105,6 +109,8 @@ export function kashOAuthToolScopes(name: string, args?: unknown): Scope[] {
     if (loyaltyGiftScopes.length) return loyaltyGiftScopes;
     if (name === salesSummaryToolName) return [salesSummaryScope];
     if (name === invoiceDocumentsToolName) return [invoiceDocumentsScope];
+    const timelineScopes = timelineToolScopes(name);
+    if (timelineScopes.length) return timelineScopes;
     if (!Object.hasOwn(toolPolicies, name)) return [];
     const { scope } = toolPolicies[name];
     return (name === 'order_create' || name === 'order_edit') && saleAddsInlineClient(args)

@@ -35,7 +35,7 @@ const PluDataShape = {
     eatinvatID: z.union([z.number(), z.string()]).optional().describe('VAT rate ID for eat-in sales'),
     discountID: z.union([z.number(), z.string()]).optional().describe('Default discount ID applied to this product'),
     barcode: z.string().optional().describe('Product barcode (EAN, QR, etc.)'),
-    stock: z.union([z.number(), z.string()]).optional().describe('Current stock quantity'),
+    stock: z.union([z.number(), z.string()]).optional().describe('Absolute stock quantity. Replaces the existing quantity on edit. Use stock_receive to add a delivery.'),
     stockAlert: z.union([z.number(), z.string()]).optional().describe('Low-stock alert threshold'),
     consumptionDate: z.string().optional().describe('Expiry/consumption date'),
     shopHide: z.union([z.number(), z.string()]).optional().describe('1 to hide from online shop, 0 to show'),

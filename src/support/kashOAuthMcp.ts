@@ -1,11 +1,6 @@
-import express, { type Express, type Request, type Response } from 'express';
-import { toNodeHandler, toWebRequest } from '@modelcontextprotocol/node';
-import { createMcpHandler, isLegacyRequest, isSpecType, Server } from '@modelcontextprotocol/server';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { Express, Request, Response } from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { isJSONRPCRequest, isJSONRPCResultResponse, ListToolsResultSchema, type JSONRPCMessage, type RequestId } from '@modelcontextprotocol/sdk/types.js';
+import { McpHttp } from './mcpHttp.js';
 import { z } from 'zod';
 import { asyncOperationScopes, registerOAuthAsyncOperationTools } from '../tools/asyncOperations.js';
 import { registerOAuthCartQuoteTool } from '../tools/cartQuote.js';
@@ -13,6 +8,8 @@ import { registerOAuthDiscountVoucherTools } from '../tools/discountVouchers.js'
 import { registerOAuthLoyaltyGiftCardTools } from '../tools/loyaltyGiftCards.js';
 import { partnerApplicationScopes, partnerApplicationToolScopes, registerHostedPartnerApplicationTools } from '../tools/partnerApplications.js';
 import { registerOAuthPartnerReadTools } from '../tools/partnerReads.js';
+import { registerOAuthStockTools } from '../tools/stock.js';
+import { registerOAuthTimelineTools } from '../tools/timeline.js';
 import { kashOAuthScopes, kashOAuthToolScopes, kashProductScope, registerKashOAuthWorkerTools, type KashOAuthGrant } from './kashOAuthTools.js';
 import { callPartnerRead, KashReadError } from './partnerReadTransport.js';
 
@@ -22,11 +19,13 @@ const mcpRequestBodyLimit = 1536 * 1024;
 const maxToolInputElements = 2048;
 
 const serverInfo = { name: 'kash-catalog', version: '1.0.0' };
+const claudeClientId = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
 const discoveryMethods = new Set(['initialize', 'notifications/initialized', 'tools/list', 'ping']);
 const introspectionResponse = z.discriminatedUnion('active', [
     z.object({ active: z.literal(false) }),
     z.object({
         active: z.literal(true),
+        client_id: z.string().optional(),
         iss: z.string(),
         aud: z.string(),
         scope: z.string(),
@@ -38,7 +37,10 @@ const introspectionResponse = z.discriminatedUnion('active', [
         ]).optional(),
     }),
 ]);
-const product = z.object({ id: z.string(), title: z.string(), price: z.string() });
+const product = z.object({
+    id: z.string(), title: z.string(), price: z.string(),
+    barcode: z.string().optional(), stock: z.string().nullable().optional(), buyingPrice: z.string().optional(),
+});
 const catalogResponse = z.object({
     items: z.array(product).max(50),
     nextCursor: z.string().nullable(),
@@ -46,6 +48,7 @@ const catalogResponse = z.object({
 const partnerCatalogPage = z.object({
     data: z.array(z.object({
         id: z.number().int().positive().safe(), name: z.string(), short_name: z.string(), price: z.string(),
+        barcode: z.string().optional(), stock_quantity: z.string().nullable().optional(), buying_price: z.string().optional(),
     })).max(50),
     pagination: z.object({ next_cursor: z.string().nullable() }),
 });
@@ -88,74 +91,8 @@ function httpsUrl(value: string): URL {
     return url;
 }
 
-function withSecuritySchemes<Tool extends { _meta?: Record<string, unknown> }>(tool: Tool): Tool {
-    const schemes = tool._meta?.securitySchemes;
-    return Array.isArray(schemes) ? { ...tool, securitySchemes: schemes } : tool;
-}
-
-class KashMcpLegacyTransport extends StreamableHTTPServerTransport {
-    constructor(private readonly listRequestIds: ReadonlySet<RequestId>) {
-        super({
-            sessionIdGenerator: undefined,
-            enableJsonResponse: true,
-            maxRequestBodySize: mcpRequestBodyLimit,
-        });
-    }
-
-    override send(message: JSONRPCMessage, options?: { relatedRequestId?: RequestId }): Promise<void> {
-        if (this.listRequestIds.size && isJSONRPCResultResponse(message) && this.listRequestIds.has(message.id)) {
-            const list = ListToolsResultSchema.safeParse(message.result);
-            if (list.success) {
-                return super.send({
-                    ...message,
-                    result: { ...message.result, tools: list.data.tools.map(withSecuritySchemes) },
-                }, options);
-            }
-        }
-        return super.send(message, options);
-    }
-}
-
-async function serveModernMcp(tools: McpServer, req: Request, res: Response): Promise<void> {
-    // Share the existing tool registry and validators with the legacy HTTP transport.
-    async function callRegistry<T>(run: (client: Client) => Promise<T>): Promise<T> {
-        const client = new Client({ name: 'kash-tool-registry', version: '1.0.0' });
-        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-        try {
-            await tools.connect(serverTransport);
-            await client.connect(clientTransport);
-            return await run(client);
-        } finally {
-            await client.close();
-            await tools.close();
-        }
-    }
-
-    const handler = createMcpHandler(() => {
-        const server = new Server(serverInfo, { capabilities: { tools: {} } });
-        server.setRequestHandler('tools/list', async ({ params }) => {
-            const result: unknown = await callRegistry(client => client.listTools({ cursor: params?.cursor }));
-            if (!isSpecType.ListToolsResult(result)) throw new Error('Invalid Kash tool list');
-            return { ...result, tools: result.tools.map(withSecuritySchemes) };
-        });
-        server.setRequestHandler('tools/call', async ({ params }) => {
-            const result: unknown = await callRegistry(client => client.callTool({
-                name: params.name,
-                arguments: params.arguments,
-            }));
-            if (!isSpecType.CallToolResult(result) || !result.content) throw new Error('Invalid Kash tool result');
-            return { ...result, content: result.content };
-        });
-        return server;
-    }, { legacy: 'reject', maxRequestBodySize: mcpRequestBodyLimit });
-    try {
-        await toNodeHandler(handler)(req, res, req.body);
-    } finally {
-        await handler.close();
-    }
-}
-
 export function mountKashOAuthMcp(app: Express): void {
+    const http = new McpHttp(serverInfo, mcpRequestBodyLimit);
     const issuerUrl = httpsUrl(process.env.MCP_KASH_OAUTH_ISSUER || 'https://kash.click');
     const issuer = issuerUrl.origin;
     const resource = httpsUrl(process.env.MCP_KASH_OAUTH_RESOURCE || 'https://mcp.kash.click/mcp');
@@ -199,8 +136,7 @@ export function mountKashOAuthMcp(app: Express): void {
             res.status(403).json({ error: 'origin_not_allowed' });
             return;
         }
-        const request = await toWebRequest(req, req.body, { maxRequestBodySize: mcpRequestBodyLimit });
-        const modern = !(await isLegacyRequest(request, req.body));
+        const modern = await http.isModern(req);
         const messages: unknown[] = Array.isArray(req.body) ? req.body : [req.body];
         const protectedRequest = messages.some((message) => {
             const method = (message as { method?: unknown } | null)?.method;
@@ -229,6 +165,11 @@ export function mountKashOAuthMcp(app: Express): void {
                 return;
             }
             const granted = new Set(authResult.scope.split(/\s+/));
+            // Use the issuer's client identity. ChatGPT handles scope challenges in the tool result.
+            if (!partner && authResult.client_id === claudeClientId && scopes.some(scope => !granted.has(scope))) {
+                reject(403, scopes, 'insufficient_scope');
+                return;
+            }
             const message = req.body as { method?: unknown; params?: { name?: unknown } } | null;
             if (!partner && !token.startsWith('mcp2_') && message?.method === 'tools/call' && message.params?.name === 'data_list_products'
                 && !granted.has(kashProductScope)) {
@@ -246,25 +187,14 @@ export function mountKashOAuthMcp(app: Express): void {
         } else {
             registerMerchantTools(server, grant, challenge);
         }
-        if (modern) {
-            await serveModernMcp(server, req, res);
-            return;
-        }
-        const listRequestIds = new Set<RequestId>();
-        for (const message of messages) {
-            if (isJSONRPCRequest(message) && message.method === 'tools/list') listRequestIds.add(message.id);
-        }
-        const transport = new KashMcpLegacyTransport(listRequestIds);
-        await server.connect(transport);
-        res.once('close', () => { void server.close().catch(() => {}); });
-        await transport.handleRequest(req, res, req.body);
+        await http.serve(server, req, res, modern);
     }
 
     function registerMerchantTools(server: McpServer, grant: KashOAuthGrant | undefined, challenge: (scopes: string[], error?: string) => string): void {
         const securitySchemes = [{ type: 'oauth2', scopes: [kashProductScope] }];
         server.registerTool('data_list_products', {
             title: 'List Kash products',
-            description: 'Lists products, their names and prices from the connected Kash shop. Use nextCursor to request the next page.',
+            description: 'List products, selling prices and, when available, barcodes, stock and buying prices. Use nextCursor to request the next page or plu_get for an exact barcode or ID.',
             inputSchema: {
                 limit: z.number().int().min(1).max(50).optional(),
                 cursor: z.string().regex(/^[1-9][0-9]{0,18}$/).optional(),
@@ -298,7 +228,10 @@ export function mountKashOAuthMcp(app: Express): void {
                             signal: AbortSignal.timeout(8000), redirect: 'error',
                         }));
                         const page = partnerCatalogPage.parse(raw);
-                        const items = page.data.map((item) => ({ id: String(item.id), title: item.name || item.short_name, price: item.price }));
+                        const items = page.data.map((item) => ({
+                            id: String(item.id), title: item.name || item.short_name, price: item.price,
+                            barcode: item.barcode, stock: item.stock_quantity, buyingPrice: item.buying_price,
+                        }));
                         const data = { items, nextCursor: page.pagination.next_cursor === null ? null : items.at(-1)?.id ?? null };
                         return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
                     } catch (error) {
@@ -324,31 +257,16 @@ export function mountKashOAuthMcp(app: Express): void {
         registerOAuthDiscountVoucherTools(server, { grant, issuer, serviceToken, challenge });
         registerOAuthLoyaltyGiftCardTools(server, { grant, issuer, serviceToken, challenge });
         registerOAuthPartnerReadTools(server, { grant, issuer, serviceToken, challenge });
+        registerOAuthStockTools(server, { grant, issuer, serviceToken, challenge });
+        registerOAuthTimelineTools(server, { grant, issuer, serviceToken, challenge });
     }
 
-    const parseMcpJson = express.json({ limit: mcpRequestBodyLimit });
     function mountResource(path: string, scopes: readonly string[], partner: boolean): void {
         app.get(metadataPath + path, (_req, res) => {
             if (!serviceToken) { res.sendStatus(503); return; }
             res.json({ resource: resource.origin + path, authorization_servers: [issuer], scopes_supported: scopes, bearer_methods_supported: ['header'] });
         });
-        app.post(path, (req, res) => {
-            res.set('Cache-Control', 'no-store');
-            parseMcpJson(req, res, (error?: { status?: number }) => {
-                if (error) {
-                    // Body-parser errors can carry fragments of the submitted JSON.
-                    const status = error.status ?? 400;
-                    const code = status === 413 ? 'request_too_large' : status === 415 ? 'unsupported_media_type' : 'invalid_request';
-                    res.status(status).json({ error: code });
-                    return;
-                }
-                void serve(req, res, path, partner).catch(() => {
-                    if (!res.headersSent) res.status(503).json({ error: 'temporarily_unavailable' });
-                    else res.end();
-                });
-            });
-        });
-        app.all(path, (_req, res) => { res.set('Allow', 'POST').sendStatus(405); });
+        http.mount(app, path, (req, res) => serve(req, res, path, partner));
     }
     mountResource('/mcp', kashOAuthScopes, false);
     mountResource('/mcp/partner', partnerApplicationScopes, true);

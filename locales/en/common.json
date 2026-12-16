@@ -15,7 +15,7 @@
     "account": {
       "list": {
         "title": "List Kash accounts",
-        "description": "List all Kash / free-cash-register.net accounts linked to an email address. Use this before account_create to check if the user already has an account. Returns an array of accounts, each with accountTitle, accountID, and a getOTPForAccount URL that can be used to request a one-time password (OTP) to retrieve the APIKEY. This endpoint is public and requires no authentication."
+        "description": "List Kash accounts for a previously confirmed email address. Use the returned accountID to select an account. If confirmation is required, complete email verification first."
       },
       "create": {
         "title": "Create a Kash account",
@@ -77,7 +77,7 @@
     "report": {
       "get": {
         "title": "Get a sales report",
-        "description": "Download a synthetic HTML sales report for a given period. Period logic: omit all date fields to get yesterday's report; provide y only for a full-year report; y + m for a full-month report; y + m + d for a specific day. Returns an HTML summary including total revenue, number of orders, breakdown by department, VAT summary, and payment methods."
+        "description": "Download an HTML sales summary for a given period. Period logic: omit all date fields to get yesterday's report; provide y only for a full-year report; y + m for a full-month report; y + m + d for a specific day. Returns an HTML summary including total revenue, number of orders, breakdown by department, VAT summary, and payment methods."
       }
     },
     "data": {

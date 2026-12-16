@@ -40,10 +40,27 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
     const otherToken = 'mcp2_' + 'd'.repeat(80);
     const shopReference = 'e'.repeat(64);
     const otherReference = 'f'.repeat(64);
+    const claudeClient = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
+    const chatGptClient = 'https://chatgpt.com/oauth/client.json';
+    let shopClient = chatGptClient;
     let workerStatus = 200;
     let saleReply;
     let shopCanWriteCustomers = false;
     let shopCanReadSales = false;
+    let catalogAccess = 'catalog.read catalog.write';
+    const stockCalls = [];
+    const coffee = { id: '2', title: 'Coffee', price: '2.00', barcode: '000123', stock: '4.125', buyingPrice: '0.75' };
+    const productDetails = { data: { ...coffee, unitID: '53', internalID: 'B-10', stockAlert: '1', supplierID: '42' } };
+    const receipt = { data: { receiptID: '11', items: [{ productID: '2', previousStock: '4.125', added: '3', newStock: '7.125' }] }, replayed: false };
+    let timelineAccess = '';
+    const timelineCalls = [];
+    const timelineScopes = {
+        timeline_sales: 'reports.read', timeline_get_range: 'reports.read', timeline_event_growth: 'reports.read',
+        timeline_list_events: 'settings.read', timeline_get_event: 'settings.read', timeline_list_groups: 'settings.read',
+        timeline_list_cash_registers: 'settings.read', timeline_create_event: 'settings.write',
+        timeline_update_event: 'settings.write', timeline_archive_event: 'settings.write', timeline_create_group: 'settings.write',
+        timeline_update_group: 'settings.write', timeline_archive_group: 'settings.write',
+    };
     let mailboxAccess = 'mailbox.read mailbox.write mailbox.send';
     const mailboxRequestId = 'c'.repeat(64);
     const mailboxKey = 'd'.repeat(32);
@@ -102,8 +119,10 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
                 const mine = received === shopToken;
                 return Response.json({
                     active: true, iss: issuer, aud: resource,
+                    client_id: mine ? shopClient : undefined,
                     scope: mine
-                        ? 'catalog.read catalog.write customers.read sales.write settings.read settings.write'
+                        ? catalogAccess + ' customers.read sales.write'
+                            + (timelineAccess || ' settings.read settings.write')
                             + (shopCanWriteCustomers ? ' customers.write' : '')
                             + (shopCanReadSales ? ' sales.read' : '')
                             + ' ' + mailboxAccess
@@ -122,6 +141,40 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
                 exp: Math.floor(Date.now() / 1000) + (authMode === 'expired' ? -10 : 60), token_ref: reference,
             });
         }
+        if (['/api/partner/v1/product-lookup', '/api/partner/v1/stock-receipts'].includes(target.pathname)) {
+            assert.equal(options.redirect, 'error');
+            assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+            stockCalls.push({
+                path: target.pathname, method: options.method, query: Object.fromEntries(target.searchParams),
+                body: options.body === undefined ? undefined : JSON.parse(options.body), key: options.headers['Idempotency-Key'],
+            });
+            if (workerStatus === 409) {
+                return Response.json({ error: { code: 'ambiguous_barcode', message: serviceToken } }, { status: 409 });
+            }
+            return Response.json(options.method === 'POST' ? receipt : productDetails);
+        }
+        if (target.pathname.startsWith('/api/partner/v1/timeline/')) {
+            assert.equal(options.redirect, 'error');
+            assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+            assert.equal(target.searchParams.get('shop_id'), '31');
+            timelineCalls.push({
+                path: target.pathname, method: options.method, query: Object.fromEntries(target.searchParams),
+                body: options.body === undefined ? undefined : JSON.parse(options.body),
+            });
+            switch (target.pathname) {
+            case '/api/partner/v1/timeline/groups':
+                return Response.json({ data: [{ id: 3, name: 'Kash', archived_at: null }] });
+            case '/api/partner/v1/timeline/sales':
+                return Response.json({
+                    from: '2026-12-01', to: '2026-12-02', cashbox_id: null, currency: 'EUR', granularity: 'day',
+                    covered_days: 1, data: [{ from: '2026-12-01', to: '2026-12-02', days: 1, covered_days: 1, net_sales: '0.00000' }],
+                });
+            case '/api/partner/v1/timeline/events':
+                return Response.json({ id: 18, replayed: false }, { status: 201 });
+            default:
+                throw new Error('Unexpected timeline path');
+            }
+        }
         if (target.pathname.startsWith('/api/partner/v1/')) {
             assert.equal(options.method, 'GET');
             assert.equal(options.redirect, 'error');
@@ -136,7 +189,9 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             }
             if (target.pathname === '/api/partner/v1/products') {
                 const after = searchParams.get('after_id');
-                return Response.json({ data: [{ id: after === null ? 2 : 4, name: '', short_name: 'Coffee', price: '2.00' }],
+                return Response.json({ data: [{ id: after === null ? 2 : 4, name: '', short_name: 'Coffee', price: '2.00',
+                    ...(after === null ? { barcode: coffee.barcode, stock_quantity: coffee.stock, buying_price: coffee.buyingPrice }
+                        : { barcode: '', stock_quantity: null }) }],
                     pagination: { next_cursor: after === null ? 'opaque-sample' : null } }, { status: workerStatus });
             }
             const worker = Object.keys(v1MailboxPaths).find(key => '/api/partner/v1' + v1MailboxPaths[key] === target.pathname);
@@ -189,7 +244,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         const tokenRef = options.body.get('token_ref');
         if (tokenRef === shopReference) {
             assert.deepEqual(Object.fromEntries(options.body), { token_ref: shopReference, after: '2', limit: '1' });
-            return Response.json({ items: [{ id: '4', title: 'Coffee', price: '2.00' }], nextCursor: null });
+            return Response.json({ items: [{ ...coffee, id: '4' }], nextCursor: null });
         }
         assert.equal(tokenRef, reference);
         if (authMode === 'mid-call') return Response.json({}, { status: 401 });
@@ -254,7 +309,8 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         const list = await request('tools/list', {});
         assert.equal(list.status, 200, await list.clone().text());
         const tools = (await list.json()).result.tools;
-        assert.equal(tools.length, 81);
+        const expectedToolCount = 83 + Object.keys(timelineScopes).length;
+        assert.equal(tools.length, expectedToolCount);
         for (const tool of tools) {
             assert.ok(tool.securitySchemes?.length, tool.name);
             assert.deepEqual(tool.securitySchemes, tool._meta.securitySchemes, tool.name);
@@ -271,10 +327,11 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         const toolByName = Object.fromEntries(tools.map(tool => [tool.name, tool]));
         assert.equal(new Set(tools.map(tool => tool.name)).size, tools.length);
         for (const [name, scope] of Object.entries({
-            data_list_products: 'catalog.read', data_list_departments: 'catalog.read', variation_choice_add: 'catalog.write',
+            data_list_products: 'catalog.read', plu_get: 'catalog.read', data_list_departments: 'catalog.read', variation_choice_add: 'catalog.write',
             data_list_clients: 'customers.read', client_add: 'customers.write', order_detail: 'sales.read',
             order_create: 'sales.write', report_get: 'reports.read', account_show_infos: 'settings.read',
             account_edit: 'settings.write', data_list_delivery_men: 'settings.read', data_list_delivery_methods: 'settings.read',
+            ...timelineScopes,
         })) {
             assert.deepEqual(toolByName[name]._meta.securitySchemes, [{ type: 'oauth2', scopes: [scope] }]);
             assert.equal(toolByName[name].annotations.readOnlyHint, scope.endsWith('.read'));
@@ -286,7 +343,9 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.equal(tools.some(tool => /otp|\blogin\b/i.test(tool.name)), false);
         assert.equal(toolByName.account_edit.inputSchema.properties.yavinSecret, undefined);
         assert.equal(toolByName.order_create.inputSchema.properties.idUser, undefined);
-        for (const name of ['order_create', 'order_edit']) {
+        assert.deepEqual(toolByName.stock_receive.securitySchemes, [{ type: 'oauth2', scopes: ['catalog.read', 'catalog.write'] }]);
+        assert.equal(toolByName.stock_receive.annotations.readOnlyHint, false);
+        for (const name of ['order_create', 'order_edit', 'stock_receive']) {
             assert.ok(toolByName[name].inputSchema.required.includes('idempotencyKey'));
             assert.equal(toolByName[name].annotations.idempotentHint, true);
         }
@@ -328,11 +387,30 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.equal(wrongPrefix.status, 401);
         const missingSalesRead = await toolsCall('order_detail', { order_id: 7 });
         assert.equal(missingSalesRead.status, 200);
+        assert.equal(missingSalesRead.headers.has('www-authenticate'), false);
         assert.match((await missingSalesRead.json()).result._meta['mcp/www_authenticate'][0], /scope="sales.read".*error="insufficient_scope"/);
         const missingCatalog = await toolsCall('data_list_products', {}, otherToken);
         assert.match((await missingCatalog.json()).result._meta['mcp/www_authenticate'][0], /scope="catalog.read".*error="insufficient_scope"/);
         assert.equal(workerCalls.length, 0);
 
+        shopClient = claudeClient;
+        const claudeChallenge = async (name, args, scopes) => {
+            const response = await toolsCall(name, args);
+            assert.equal(response.status, 403, name);
+            assert.deepEqual(await response.json(), { error: 'insufficient_scope' });
+            const challenge = response.headers.get('www-authenticate');
+            assert.ok(challenge.startsWith('Bearer resource_metadata="https://mcp.example/.well-known/oauth-protected-resource/mcp"'));
+            assert.ok(challenge.includes('scope="' + scopes + '"'), challenge);
+            assert.match(challenge, /error="insufficient_scope"/);
+            assert.equal(workerCalls.length, 0);
+        };
+        await claudeChallenge('order_detail', { order_id: 7 }, 'sales.read');
+        await claudeChallenge('get_async_operation', { operationKind: 'export', operationId: 'd'.repeat(32) }, 'reports.read');
+        assert.equal((await request('tools/list', {}, { Authorization: 'Bearer ' + shopToken })).status, 200);
+        shopClient = claudeClient + '/other';
+        const otherClient = await toolsCall('order_detail', { order_id: 7 });
+        assert.equal(otherClient.status, 200);
+        assert.match((await otherClient.json()).result._meta['mcp/www_authenticate'][0], /error="insufficient_scope"/);
         shopCanReadSales = true;
         const offsetRange = {
             from_date_ISO8601: '2026-11-24T12:00:00+01:00',
@@ -342,10 +420,11 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             from_date_ISO8601: '2026-11-24T11:00:00Z',
             to_date_ISO8601: '2026-11-24T11:01:00Z',
         };
-        for (const [range, validatedOrders, expected] of [
-            [offsetRange, false, []],
-            [utcRange, true, [{ id: 7 }]],
+        for (const [clientId, range, validatedOrders, expected] of [
+            [claudeClient, offsetRange, false, []],
+            [chatGptClient, utcRange, true, [{ id: 7 }]],
         ]) {
+            shopClient = clientId;
             const response = await toolsCall('data_list_orders', { ...range, validatedOrders });
             assert.equal(response.status, 200);
             assert.deepEqual((await response.json()).result.structuredContent, { data: expected });
@@ -375,10 +454,10 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         ]);
         const catalog = await toolsCall('data_list_products', { limit: 1 });
         assert.deepEqual((await catalog.json()).result.structuredContent,
-            { items: [{ id: '2', title: 'Coffee', price: '2.00' }], nextCursor: '2' });
+            { items: [coffee], nextCursor: '2' });
         const nextCatalog = await toolsCall('data_list_products', { limit: 1, cursor: '2' });
         assert.deepEqual((await nextCatalog.json()).result.structuredContent,
-            { items: [{ id: '4', title: 'Coffee', price: '2.00' }], nextCursor: null });
+            { items: [{ id: '4', title: 'Coffee', price: '2.00', barcode: '', stock: null }], nextCursor: null });
         assert.deepEqual(workerCalls.splice(0).map(({ path, values }) => ({ path, values })), [
             { path: '/api/partner/v1/products', values: { limit: '1', shop_id: '31' } },
             { path: '/api/partner/v1/products', values: { limit: '1', after_id: '2', shop_id: '31' } },
@@ -388,7 +467,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         workerStatus = 503;
         const fallbackCatalog = await toolsCall('data_list_products', { limit: 1, cursor: '2' });
         assert.deepEqual((await fallbackCatalog.json()).result.structuredContent,
-            { items: [{ id: '4', title: 'Coffee', price: '2.00' }], nextCursor: null });
+            { items: [{ ...coffee, id: '4' }], nextCursor: null });
         workerStatus = 403;
         const deniedCatalog = await toolsCall('data_list_products', { limit: 1, cursor: '2' });
         assert.equal((await deniedCatalog.json()).result.isError, true);
@@ -398,6 +477,35 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             { path: '/api/partner/v1/products', values: { limit: '1', after_id: '2', shop_id: '31' } },
             { path: '/api/partner/v1/products', values: { limit: '1', after_id: '2', shop_id: '31' } },
         ]);
+
+        const delivery = { supplier: 'Café', items: [{ productID: '2', quantity: 3 }] };
+        const receiveArgs = { ...delivery, idempotencyKey: 'receipt-1' };
+        for (const access of ['catalog.read', 'catalog.write']) {
+            catalogAccess = access;
+            const denied = (await (await toolsCall('stock_receive', receiveArgs)).json()).result;
+            assert.match(denied._meta['mcp/www_authenticate'][0], /scope="catalog.read catalog.write".*insufficient_scope/);
+        }
+        const deniedLookup = (await (await toolsCall('plu_get', { id: '2' })).json()).result;
+        assert.match(deniedLookup._meta['mcp/www_authenticate'][0], /scope="catalog.read".*insufficient_scope/);
+        assert.deepEqual(stockCalls, []);
+        catalogAccess = 'catalog.read catalog.write';
+        const anonymous = await request('tools/call', { name: 'stock_receive', arguments: receiveArgs });
+        assert.match(anonymous.headers.get('www-authenticate'), /scope="catalog.read catalog.write"/);
+        const details = (await (await toolsCall('plu_get', { barcode: coffee.barcode })).json()).result;
+        assert.deepEqual(details.structuredContent, productDetails);
+        const received = (await (await toolsCall('stock_receive', receiveArgs)).json()).result;
+        assert.deepEqual(received.structuredContent, receipt);
+        assert.deepEqual(stockCalls.splice(0), [
+            { path: '/api/partner/v1/product-lookup', method: 'GET', query: { shop_id: '31', barcode: coffee.barcode }, body: undefined, key: undefined },
+            { path: '/api/partner/v1/stock-receipts', method: 'POST', query: { shop_id: '31' }, body: delivery, key: 'receipt-1' },
+        ]);
+        workerStatus = 409;
+        const ambiguous = (await (await toolsCall('plu_get', { barcode: '000124' })).json()).result;
+        assert.equal(ambiguous.isError, true);
+        assert.equal(ambiguous.structuredContent, undefined);
+        assert.match(ambiguous.content[0].text, /ambiguous_barcode.*Several products/);
+        assert.ok(!JSON.stringify(ambiguous).includes(serviceToken));
+        workerStatus = 200;
 
         const key = '550e8400-e29b-41d4-a716-446655440000';
         const args = { items: [{ type: 'catalog', productId: '4' }], idUser: '99' };
@@ -439,6 +547,9 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.match((await inlineDenied.json()).result._meta['mcp/www_authenticate'][0],
             /scope="sales.write customers.write".*error="insufficient_scope"/);
         assert.equal(workerCalls.length, 0);
+        shopClient = claudeClient;
+        await claudeChallenge('order_create', inlineArgs, 'sales.write customers.write');
+        shopClient = chatGptClient;
         shopCanWriteCustomers = true;
         const inlineCreated = await toolsCall('order_create', inlineArgs);
         assert.deepEqual((await inlineCreated.json()).result.structuredContent, completed);
@@ -689,6 +800,36 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.equal(revokedResult.isError, true);
         assert.match(revokedResult._meta['mcp/www_authenticate'][0], /scope="customers.read".*error="invalid_token"/);
 
+        const timelineDates = { from: '2026-12-01', to: '2026-12-02' };
+        const timelineEvent = { title: 'Crédits premium', business_date: timelineDates.from, integration_id: 'tarot', external_id: 'post-17' };
+        for (const [name, scope] of Object.entries(timelineScopes)) {
+            const missingAuth = await request('tools/call', { name, arguments: {} });
+            assert.equal(missingAuth.status, 401, name);
+            assert.ok(missingAuth.headers.get('www-authenticate').includes('scope="' + scope + '"'), name);
+        }
+        timelineAccess = ' settings.read';
+        for (const [name, args, scope] of [
+            ['timeline_create_event', timelineEvent, 'settings.write'],
+            ['timeline_sales', timelineDates, 'reports.read'],
+        ]) {
+            const denied = (await (await toolsCall(name, args)).json()).result;
+            assert.equal(denied.isError, true);
+            assert.ok(denied._meta['mcp/www_authenticate'][0].includes('scope="' + scope + '"'));
+        }
+        assert.deepEqual(timelineCalls, []);
+        const groups = (await (await toolsCall('timeline_list_groups', {})).json()).result;
+        assert.deepEqual(groups.structuredContent.data, [{ id: 3, name: 'Kash', archived_at: null }]);
+        timelineAccess = ' reports.read settings.write';
+        const series = (await (await toolsCall('timeline_sales', timelineDates)).json()).result;
+        assert.equal(series.structuredContent.data[0].net_sales, '0.00000');
+        const event = (await (await toolsCall('timeline_create_event', timelineEvent)).json()).result;
+        assert.deepEqual(event.structuredContent, { id: 18, replayed: false });
+        assert.deepEqual(timelineCalls, [
+            { path: '/api/partner/v1/timeline/groups', method: 'GET', query: { shop_id: '31' }, body: undefined },
+            { path: '/api/partner/v1/timeline/sales', method: 'GET', query: { ...timelineDates, shop_id: '31' }, body: undefined },
+            { path: '/api/partner/v1/timeline/events', method: 'POST', query: { shop_id: '31' }, body: timelineEvent },
+        ]);
+
         if (modern) {
             authMode = 'allowed';
             const previousCatalogCalls = products;
@@ -721,7 +862,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             try {
                 await client.connect(transport);
                 const refreshed = await client.listTools();
-                assert.equal(refreshed.tools.length, 81);
+                assert.equal(refreshed.tools.length, expectedToolCount);
                 assert.ok(wireVersions.includes(protocolVersion));
             } finally {
                 await client.close();

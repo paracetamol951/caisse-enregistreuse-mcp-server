@@ -20,6 +20,8 @@ import { cartQuoteToolName, registerStdioCartQuoteTool } from './tools/cartQuote
 import { registerStdioDiscountVoucherTools } from './tools/discountVouchers.js';
 import { registerStdioLoyaltyGiftCardTools } from './tools/loyaltyGiftCards.js';
 import { invoiceDocumentsToolName, registerStdioPartnerReadTools, salesSummaryToolName } from './tools/partnerReads.js';
+import { registerStdioTimelineTools } from './tools/timeline.js';
+import { registerStdioStockTools } from './tools/stock.js';
 
 // ==== Session globale (STDIO: une seule connexion) ====
 type AuthState = { ok: boolean; SHOPID?: string; APIKEY?: string; scopes?: string[] };
@@ -73,6 +75,8 @@ export async function startApiKeyStdio() {
     registeredToolNames.push(...registerStdioDiscountVoucherTools(server));
     registeredToolNames.push(...registerStdioLoyaltyGiftCardTools(server));
     if (registerStdioPartnerReadTools(server)) registeredToolNames.push(salesSummaryToolName, invoiceDocumentsToolName);
+    registeredToolNames.push(...registerStdioTimelineTools(server));
+    registeredToolNames.push(...registerStdioStockTools(server));
     const _registerTool = (server as any).registerTool.bind(server);
 
     (server as any).registerTool = function (

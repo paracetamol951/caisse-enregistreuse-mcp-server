@@ -9,9 +9,11 @@
     "start": "node build/index.js",
     "start:stdio": "node build/stdio.js",
     "start:http": "node build/index.js --http",
+    "start:buyer": "node build/buyer.js",
     "generate:manifest": "node scripts/generate-manifest.mjs",
-    "test": "node tests/quick.test.mjs",
+    "test": "npm run build && node --import tsx --test --test-concurrency=3 \"tests/*.test.mjs\"",
     "test:oauth": "node --import tsx --test tests/oauth-mcp.test.mjs",
+    "test:buyer": "npm run build && node --test tests/buyer-isolation.test.mjs",
     "test:partner": "npm run build && node --test tests/partner-applications.test.mjs",
     "start:fr": "MCP_LANG=fr node build/index.js",
     "start:en": "MCP_LANG=en node build/index.js",
@@ -27,6 +29,7 @@
     "manifest.template.json",
     "scripts/generate-manifest.mjs",
     "doc/async-operations.md",
+    "doc/buyer-mcp.md",
     "README.md"
   ],
   "engines": {

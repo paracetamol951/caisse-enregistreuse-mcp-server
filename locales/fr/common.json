@@ -15,7 +15,7 @@
     "account": {
       "list": {
         "title": "Lister les comptes Kash",
-        "description": "Liste tous les comptes Kash / caisse.enregistreuse.fr associés à une adresse email. À utiliser avant account_create pour vérifier si l'utilisateur possède déjà un compte. Retourne un tableau de comptes, chacun contenant accountTitle, accountID, et une URL getOTPForAccount permettant de demander un mot de passe à usage unique (OTP) pour récupérer l'APIKEY. Cet endpoint est public et ne nécessite aucune authentification."
+        "description": "Liste les comptes Kash associés à une adresse email préalablement confirmée. Utilisez l’identifiant accountID renvoyé pour choisir le compte. Si une confirmation est demandée, vérifiez d’abord l’adresse email."
       },
       "create": {
         "title": "Créer un compte Kash",

@@ -94,7 +94,7 @@ const SalesCreateShape = {
     deliveryMethod: z.union([
         z.number().int().min(0).max(6),
         z.enum(['0', '1', '2', '3', '4', '5', '6'])
-    ]).transform((v) => Number(v)).optional().describe('Delivery method: 0=takeaway, 1=delivery, 2=on-site, 3=drive, 4=relay, 5=table service, 6=room service'),
+    ]).transform((v) => Number(v)).optional().describe('Delivery method: 0=takeaway, 1=delivery, 2=on-site, 3=drive, 4=counter sale, 5=pickup point, 6=shipping'),
     idtable: z.union([z.number().int(), z.string()]).optional().describe('Table ID for table-service orders'),
     idcaisse: z.union([z.number().int(), z.string()]).optional().describe('Cash register ID'),
     numcouverts: z.union([z.number().int(), z.string()]).optional().describe('Number of covers/guests'),
@@ -124,7 +124,7 @@ const OrderEditShape = {
     deliveryMethod: z.union([
         z.number().int().min(0).max(6),
         z.enum(['0', '1', '2', '3', '4', '5', '6'])
-    ]).transform((v) => Number(v)).optional().describe('Delivery method: 0=takeaway, 1=delivery, 2=on-site, 3=drive, 4=relay, 5=table service, 6=room service'),
+    ]).transform((v) => Number(v)).optional().describe('Delivery method: 0=takeaway, 1=delivery, 2=on-site, 3=drive, 4=counter sale, 5=pickup point, 6=shipping'),
     items: z.array(z.object(SalesItemShape)).optional().describe('New lines to append to the unvalidated order. Existing lines are kept.'),
 } satisfies Record<string, ZodTypeAny>;
 
