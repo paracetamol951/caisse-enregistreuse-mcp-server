@@ -1,3 +1,9 @@
+import { z } from 'zod';
+
+export const courier = z.object({
+    id: z.number().int().positive().safe(), nom: z.string(), prenom: z.string(), statut: z.number().int(),
+});
+
 type ReadPlan = { path: string; query?: URLSearchParams; list?: 'paged' | 'single'; text?: boolean };
 
 const referenceReads: Readonly<Record<string, string>> = {
@@ -31,6 +37,7 @@ export function partnerReadPlan(workerPath: string, parameters: URLSearchParams,
     if ((parameters.get('format') ?? 'json') !== 'json') return;
     if (Object.hasOwn(referenceReads, worker)) return { path: referenceReads[worker], list: 'paged' };
     if (worker === 'getLivraisons') return { path: '/delivery-methods', list: 'single' };
+    if (worker === 'getLivreurs') return { path: '/couriers', list: 'single' };
     if (worker === 'getPending') return { path: '/orders/pending', list: 'single' };
     if (worker === 'getShopInfos') return { path: '/shop-settings' };
     if (worker === 'getSales' && parameters.get('formatExport') === 'Std') {
@@ -87,7 +94,8 @@ export async function callPartnerRead(
         if (!Array.isArray(payload.data)) throw new KashReadError(502);
         for (const row of payload.data) {
             if (!row || typeof row !== 'object' || Array.isArray(row)) throw new KashReadError(502);
-            rows.push(Object.fromEntries(Object.entries(row).map(([key, value]) =>
+            const fields = plan.path === '/couriers' ? courier.parse(row) : row;
+            rows.push(Object.fromEntries(Object.entries(fields).map(([key, value]) =>
                 [key, value === true ? '1' : value === false || value == null ? '' : String(value).replace(/[\r\n]/g, '')])));
         }
         if (plan.list === 'single') return rows;

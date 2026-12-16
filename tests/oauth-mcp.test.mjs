@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import express from 'express';
 import { Client as ModernClient, StreamableHTTPClientTransport as ModernHttpTransport } from '@modelcontextprotocol/client';
 import { mountKashOAuthMcp } from '../src/support/kashOAuthMcp.ts';
+import { calls as detailedCalls, dates as reportDates, pdfBytes, pdfHeaders } from './detailed-reads-fixtures.mjs';
+import { merchantCases } from './merchant-writes-fixtures.mjs';
 
 function assertPortablePatterns(schema, path) {
     if (!schema || typeof schema !== 'object') return;
@@ -47,11 +49,59 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
     let saleReply;
     let shopCanWriteCustomers = false;
     let shopCanReadSales = false;
+    let shopCanReadCustomers = true;
     let catalogAccess = 'catalog.read catalog.write';
     const stockCalls = [];
+    const purchaseCalls = [];
+    const merchantReads = [];
+    const merchantWrites = [];
+    const inventoryReads = [];
+    const reportReads = [];
+    const detailed = detailedCalls('31');
+    const readScopes = {
+        shop_get_capabilities: [], customer_list: ['customers.read'], customer_get: ['customers.read'],
+        order_list: ['sales.read'], order_get: ['sales.read'], payment_list: ['sales.read', 'payments.read'],
+        receivable_list: ['sales.read', 'payments.read'], customer_statement: ['sales.read', 'payments.read', 'customers.read'],
+        report_vat: ['reports.read'], report_sales_breakdown: ['reports.read'],
+        order_document_list: ['sales.read', 'invoices.read'], order_document_download: ['sales.read', 'invoices.read'],
+    };
+    const timelineCalls = [];
+    const agendaCalls = [];
+    let agendaAccess = '';
+    const agendaScopes = {
+        agenda_service_list: ['agenda.read'], agenda_staff_list: ['agenda.read'],
+        agenda_appointment_list: ['agenda.read'], agenda_appointment_get: ['agenda.read'], agenda_availability: ['agenda.read'],
+        agenda_appointment_create: ['agenda.write', 'agenda.read', 'sales.write', 'sales.read', 'catalog.read'],
+        agenda_appointment_update: ['agenda.write', 'agenda.read'],
+        agenda_appointment_transition: ['agenda.write', 'agenda.read'],
+    };
+    let timelineAccess = 'settings.read settings.write';
+    const timelineScopes = {
+        timeline_sales: 'reports.read', timeline_get_range: 'reports.read', timeline_event_growth: 'reports.read',
+        timeline_list_events: 'timeline.read', timeline_get_event: 'timeline.read', timeline_list_groups: 'timeline.read',
+        timeline_list_cash_registers: 'timeline.read', timeline_create_event: 'timeline.write',
+        timeline_update_event: 'timeline.write', timeline_archive_event: 'timeline.write', timeline_restore_event: 'timeline.write',
+        timeline_create_group: 'timeline.write', timeline_update_group: 'timeline.write', timeline_archive_group: 'timeline.write',
+    };
+    const orderVersion = 'f'.repeat(64);
+    const linkedDelivery = {
+        id: '60', order_id: '13', status: 'PartiellementRecue', version: 'a'.repeat(64), remainder: [],
+        lines: [{ order_line_id: '71', product_id: '2', previous_stock: '4', added: '6', new_stock: '10', remaining: '4' }],
+    };
     const coffee = { id: '2', title: 'Coffee', price: '2.00', barcode: '000123', stock: '4.125', buyingPrice: '0.75' };
+    const coffeeListed = { ...coffee, deptID: '7', deptName: 'Drinks', stockAlert: '5.50', stockThreshold: '5.50', stockThresholdSource: 'product' };
+    const defaultThreshold = { deptID: '0', deptName: null, stockAlert: null, stockThreshold: '5.00', stockThresholdSource: 'default' };
     const productDetails = { data: { ...coffee, unitID: '53', internalID: 'B-10', stockAlert: '1', supplierID: '42' } };
     const receipt = { data: { receiptID: '11', items: [{ productID: '2', previousStock: '4.125', added: '3', newStock: '7.125' }] }, replayed: false };
+    const directReceipt = {
+        id: '11', order_id: null, supplier_id: null, supplier: 'Coffee', origin: 'direct',
+        received_at: '2026-03-19', closed_order: false, status: 'active', version: '0',
+    };
+    const lineWithoutCost = {
+        id: '71', order_line_id: null, destination: 'article', stock_id: '2', label: 'Coffee', stock_unit: 'pieces',
+        pack_name: 'Box', packs: '1', pack_size: '3', quantity: '3', order_quantity: null,
+    };
+    const pricedLine = { ...lineWithoutCost, unit_buying_price_ht: '1.23', purchase_cost: '3.69', cost_currency: 'EUR' };
     let mailboxAccess = 'mailbox.read mailbox.write mailbox.send';
     const mailboxRequestId = 'c'.repeat(64);
     const mailboxKey = 'd'.repeat(32);
@@ -112,10 +162,10 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
                     active: true, iss: issuer, aud: resource,
                     client_id: mine ? shopClient : undefined,
                     scope: mine
-                        ? catalogAccess + ' customers.read sales.write settings.read settings.write'
+                        ? catalogAccess + (shopCanReadCustomers ? ' customers.read' : '') + ' sales.write ' + timelineAccess
                             + (shopCanWriteCustomers ? ' customers.write' : '')
                             + (shopCanReadSales ? ' sales.read' : '')
-                            + ' ' + mailboxAccess
+                            + ' ' + mailboxAccess + ' ' + agendaAccess
                         : 'customers.read',
                     exp: Math.floor(Date.now() / 1000) + 60,
                     token_ref: mine ? shopReference : otherReference,
@@ -131,6 +181,86 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
                 exp: Math.floor(Date.now() / 1000) + (authMode === 'expired' ? -10 : 60), token_ref: reference,
             });
         }
+        const write = merchantCases.find(({ path, method }) => target.pathname === '/api/partner/v1' + path && options.method === method);
+        if (write) {
+            assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+            assert.equal(options.headers['Content-Type'], write.body ? 'application/json' : undefined);
+            assert.equal(options.redirect, 'error');
+            merchantWrites.push({ path: write.path, method: options.method, query: Object.fromEntries(target.searchParams),
+                body: options.body && JSON.parse(options.body), key: options.headers['Idempotency-Key'] });
+            return Response.json(write.payload, { status: write.body?.external_id ? 201 : 200 });
+        }
+        const detail = detailed.find(([, , path]) => target.pathname === '/api/partner/v1' + path);
+        if (detail) {
+            assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+            assert.equal(options.redirect, 'error');
+            assert.equal(options.method, 'GET');
+            reportReads.push([detail[2], Object.fromEntries(target.searchParams)]);
+            return detail[0] === 'order_document_download'
+                ? new Response(pdfBytes, { headers: pdfHeaders }) : Response.json(detail[4]);
+        }
+        if (target.pathname === '/api/partner/v1/inventory/balances'
+            || (target.pathname === '/api/partner/v1/products' && target.searchParams.has('fields'))) {
+            assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+            assert.equal(options.redirect, 'error');
+            assert.equal(options.method, 'GET');
+            inventoryReads.push([target.pathname, Object.fromEntries(target.searchParams)]);
+            return Response.json({ data: [], pagination: { next_cursor: null } });
+        }
+        if (target.pathname === '/api/partner/v1/payments' || target.pathname === '/api/partner/v1/orders') {
+            assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+            assert.equal(options.redirect, 'error');
+            assert.equal(options.method, 'GET');
+            merchantReads.push([target.pathname, Object.fromEntries(target.searchParams)]);
+            return Response.json({ data: [], pagination: { next_cursor: null } });
+        }
+        if (target.pathname === '/api/partner/v1/agenda/availability') {
+            assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+            assert.equal(options.redirect, 'error');
+            agendaCalls.push([options.method, Object.fromEntries(target.searchParams), JSON.parse(options.body)]);
+            return Response.json({ data: {
+                slots: [], duration_minutes: 45, timezone: 'Europe/Paris', truncated: false, reserved: false,
+            } });
+        }
+        if (target.pathname.startsWith('/api/partner/v1/timeline/')) {
+            assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+            assert.equal(options.redirect, 'error');
+            timelineCalls.push({
+                path: target.pathname, method: options.method, query: Object.fromEntries(target.searchParams),
+                body: options.body ? JSON.parse(options.body) : undefined, key: options.headers['Idempotency-Key'],
+                version: options.headers['If-Match'],
+            });
+            switch (target.pathname) {
+            case '/api/partner/v1/timeline/groups':
+                return Response.json({ data: [{ id: 3, name: 'Trade fair', archived_at: null }] });
+            case '/api/partner/v1/timeline/range':
+                return Response.json({ history_from: '2025-01-01', history_to: '2027-01-01', today: '2026-12-01', cashbox_id: null });
+            case '/api/partner/v1/timeline/events':
+                return Response.json({ id: 8, replayed: false, internal: serviceToken }, { status: 201 });
+            case '/api/partner/v1/timeline/events/8':
+                return Response.json({ id: 8 });
+            default:
+                throw new Error('Unexpected timeline path');
+            }
+        }
+        if (target.pathname === '/api/partner/v1/purchase-orders/13/receipts') {
+            assert.equal(options.redirect, 'error');
+            assert.equal(options.headers.Authorization, 'Bearer ' + serviceToken);
+            assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+            purchaseCalls.push({
+                method: options.method, query: Object.fromEntries(target.searchParams),
+                body: JSON.parse(options.body), key: options.headers['Idempotency-Key'],
+            });
+            return Response.json({ data: { ...linkedDelivery, internal: serviceToken } },
+                { headers: { 'Idempotency-Replayed': String(purchaseCalls.length > 1) } });
+        }
+        if (target.pathname === '/api/partner/v1/stock-receipts/11') {
+            return Response.json({ data: {
+                ...directReceipt, lines: [pricedLine], closure: null,
+                revisions: [{ id: '1', action: 'correct', recorded_at: '2026-03-20', reason: '', order_reopened: false,
+                    changes: [{ before: pricedLine, after: pricedLine }] }],
+            } });
+        }
         if (['/api/partner/v1/product-lookup', '/api/partner/v1/stock-receipts'].includes(target.pathname)) {
             assert.equal(options.redirect, 'error');
             assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
@@ -141,6 +271,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             if (workerStatus === 409) {
                 return Response.json({ error: { code: 'ambiguous_barcode', message: serviceToken } }, { status: 409 });
             }
+            if (stockCalls.at(-1).body?.lines) return Response.json({ data: directReceipt });
             return Response.json(options.method === 'POST' ? receipt : productDetails);
         }
         if (target.pathname.startsWith('/api/partner/v1/')) {
@@ -158,8 +289,12 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             if (target.pathname === '/api/partner/v1/products') {
                 const after = searchParams.get('after_id');
                 return Response.json({ data: [{ id: after === null ? 2 : 4, name: '', short_name: 'Coffee', price: '2.00',
-                    ...(after === null ? { barcode: coffee.barcode, stock_quantity: coffee.stock, buying_price: coffee.buyingPrice }
-                        : { barcode: '', stock_quantity: null }) }],
+                    privateField: serviceToken,
+                    ...(after === null ? { barcode: coffee.barcode, stock_quantity: coffee.stock, buying_price: coffee.buyingPrice,
+                        department_id: 7, department_name: 'Drinks', stock_threshold_override: '5.50',
+                        stock_threshold: '5.50', stock_threshold_source: 'product' }
+                        : { barcode: '', stock_quantity: null, department_id: 0, department_name: null,
+                            stock_threshold_override: null, stock_threshold: null, stock_threshold_source: null }) }],
                     pagination: { next_cursor: after === null ? 'opaque-sample' : null } }, { status: workerStatus });
             }
             const worker = Object.keys(v1MailboxPaths).find(key => '/api/partner/v1' + v1MailboxPaths[key] === target.pathname);
@@ -179,7 +314,8 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
                 values: Object.fromEntries(parameters),
             });
             if (target.pathname === '/workers/getLivreurs.php') {
-                return Response.json([{ id: '7', nom: 'Martin', prenom: 'Alex' }]);
+                assert.equal(parameters.get('format'), 'csv');
+                return new Response('id,nom,prenom,statut\n7,Martin,Alex,1', { headers: { 'Content-Type': 'text/csv' } });
             }
             if (target.pathname === '/workers/getOrders.php') {
                 const orders = parameters.get('validatedOrders') === 'true' ? [{ id: 7 }] : null;
@@ -212,7 +348,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         const tokenRef = options.body.get('token_ref');
         if (tokenRef === shopReference) {
             assert.deepEqual(Object.fromEntries(options.body), { token_ref: shopReference, after: '2', limit: '1' });
-            return Response.json({ items: [{ ...coffee, id: '4' }], nextCursor: null });
+            return Response.json({ items: [{ ...coffee, id: '4', ...defaultThreshold, privateField: serviceToken }], nextCursor: null });
         }
         assert.equal(tokenRef, reference);
         if (authMode === 'mid-call') return Response.json({}, { status: 401 });
@@ -234,6 +370,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             ...(modern ? {
                 'Mcp-Method': method,
                 ...(method === 'tools/call' ? { 'Mcp-Name': params.name } : {}),
+                ...(method === 'resources/read' ? { 'Mcp-Name': params.uri } : {}),
             } : {}),
             ...headers,
         },
@@ -258,8 +395,15 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             scopes_supported: [
                 'catalog.read', 'catalog.write', 'customers.read', 'customers.write',
                 'sales.read', 'sales.write', 'reports.read', 'settings.read', 'settings.write',
-                'invoices.read', 'accounting_transmissions.read',
+                'invoices.read', 'invoices.send', 'accounting_transmissions.read', 'payments.read',
                 'mailbox.read', 'mailbox.write', 'mailbox.send',
+                'purchase_orders.read', 'purchase_orders.write', 'receipts.read', 'receipts.write', 'receipts.correct',
+                'suppliers.read', 'suppliers.write', 'purchase_costs.read',
+                'purchase_costs.write', 'materials.read', 'materials.write', 'expenses.read', 'expenses.write',
+                'expenses.settle', 'expense_files.read', 'expense_files.write',
+                'production.read', 'production.write', 'purchase_orders.send',
+                'timeline.read', 'timeline.write',
+                'agenda.read', 'agenda.write',
             ],
             bearer_methods_supported: ['header'],
         });
@@ -268,6 +412,8 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.equal(initialized.status, 200, await initialized.clone().text());
         const discovery = (await initialized.json()).result;
         assert.match(JSON.stringify(discovery), /kash-catalog/);
+        assert.ok(discovery.instructions.includes('kash://guide/start'));
+        assert.ok(discovery.capabilities.resources);
         assert.ok(JSON.stringify(discovery).includes(protocolVersion));
         assert.equal(initialized.headers.has('mcp-session-id'), false);
         if (!modern) {
@@ -277,8 +423,57 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         const list = await request('tools/list', {});
         assert.equal(list.status, 200, await list.clone().text());
         const tools = (await list.json()).result.tools;
-        const expectedToolCount = 83;
+        const materialAndExpenseTools = [
+            'purchase_material_list', 'purchase_material_get', 'purchase_material_create',
+            'purchase_material_update', 'purchase_material_initialize', 'purchase_material_value',
+            'material_reorder_suggest', 'purchase_direct_receive', 'purchase_expense_list',
+            'purchase_expense_get', 'purchase_expense_create', 'purchase_expense_mark_paid',
+            'purchase_expense_attachment_get', 'purchase_expense_attachment_add',
+        ];
+        for (const name of materialAndExpenseTools) assert.ok(tools.some(tool => tool.name === name),name);
+        const productionAndDispatchScopes = {
+            production_recipe_list: ['production.read'],
+            production_recipe_get: ['production.read'],
+            production_recipe_create: ['production.write'],
+            production_recipe_replace: ['production.write'],
+            production_batch_list: ['production.read'],
+            production_batch_get: ['production.read'],
+            production_batch_preview: ['production.read', 'materials.read', 'catalog.read'],
+            production_batch_create: ['production.write', 'materials.write', 'catalog.write'],
+            production_batch_correct: ['production.write', 'materials.write', 'catalog.write'],
+            production_batch_cancel: ['production.write', 'materials.write', 'catalog.write'],
+            purchase_order_dispatch_preview: ['purchase_orders.read', 'suppliers.read', 'purchase_costs.read'],
+            purchase_order_dispatch: ['purchase_orders.send', 'purchase_orders.write', 'purchase_costs.read'],
+            purchase_order_reminder_list: ['purchase_orders.read'],
+            purchase_reminder_preview: ['purchase_orders.read', 'suppliers.read'],
+            purchase_reminder_send: ['purchase_orders.read', 'purchase_orders.send'],
+            purchase_dispatch_get: ['purchase_orders.read'],
+            supplier_import_preview: ['suppliers.read', 'suppliers.write'],
+        };
+        for (const name of Object.keys(productionAndDispatchScopes)) assert.ok(tools.some(tool => tool.name === name), name);
+        assert.ok(!tools.some(tool => ['supplier_import', 'supplier_export'].includes(tool.name)));
+        const catalogWrite = ['catalog.write', 'catalog.read'];
+        const docs = ['sales.read', 'invoices.read', 'customers.read'];
+        const extensions = {
+            product_unit_list: ['catalog.read'], product_options: ['catalog.read'], product_dependencies: ['catalog.read'],
+            product_create: catalogWrite, product_update: catalogWrite, product_archive: catalogWrite,
+            order_dispatch_preview: docs, order_dispatch: [...docs, 'invoices.send'], document_dispatch_get: docs,
+            prepare_customer_import: ['customers.read'], confirm_customer_import: ['customers.read', 'customers.write'],
+        };
+        for (const [name, scopes] of Object.entries(extensions)) {
+            assert.deepEqual(tools.find(tool => tool.name === name)?.securitySchemes, [{ type: 'oauth2', scopes }], name);
+        }
+        assert.ok(tools.some(tool => tool.name === 'export_data_async'));
+        const expectedToolCount = 111 + Object.keys(extensions).length + 1 + merchantCases.length + Object.keys(timelineScopes).length + materialAndExpenseTools.length
+            + Object.keys(productionAndDispatchScopes).length + Object.keys(readScopes).length + Object.keys(agendaScopes).length;
         assert.equal(tools.length, expectedToolCount);
+        for (const { name, scopes, key } of merchantCases) {
+            const tool = tools.find(t => t.name === name);
+            assert.deepEqual(tool?.securitySchemes, [{ type: 'oauth2', scopes }], name);
+            assert.equal(tool.annotations.readOnlyHint, !key, name);
+            assert.equal(tool.annotations.idempotentHint, true, name);
+            assert.equal(tool.inputSchema.additionalProperties, false, name);
+        }
         for (const tool of tools) {
             assert.ok(tool.securitySchemes?.length, tool.name);
             assert.deepEqual(tool.securitySchemes, tool._meta.securitySchemes, tool.name);
@@ -293,9 +488,27 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             }
         } else legacyTools = tools;
         const toolByName = Object.fromEntries(tools.map(tool => [tool.name, tool]));
+        for (const [name, scopes] of Object.entries(readScopes)) {
+            assert.deepEqual(toolByName[name].securitySchemes, [{ type: 'oauth2', scopes }], name);
+            assert.equal(toolByName[name].annotations.readOnlyHint, true);
+            assert.equal(toolByName[name].annotations.destructiveHint, false);
+        }
+        for (const [name, scope] of Object.entries(timelineScopes)) {
+            const schemes = [{ type: 'oauth2', scopes: [scope] }];
+            if (scope.startsWith('timeline.')) schemes.push({ type: 'oauth2', scopes: [scope.replace('timeline.', 'settings.')] });
+            assert.deepEqual(toolByName[name].securitySchemes, schemes, name);
+        }
+        for (const [name, scopes] of Object.entries(agendaScopes)) {
+            const tool = toolByName[name];
+            assert.deepEqual(tool.securitySchemes, [{ type: 'oauth2', scopes }], name);
+            assert.equal(tool.annotations.readOnlyHint, !scopes.includes('agenda.write'), name);
+            assert.equal(tool.annotations.idempotentHint, true, name);
+            assert.equal(tool.inputSchema.additionalProperties, false, name);
+        }
         assert.equal(new Set(tools.map(tool => tool.name)).size, tools.length);
         for (const [name, scope] of Object.entries({
             data_list_products: 'catalog.read', plu_get: 'catalog.read', data_list_departments: 'catalog.read', variation_choice_add: 'catalog.write',
+            product_list: 'catalog.read', inventory_balances: 'catalog.read',
             data_list_clients: 'customers.read', client_add: 'customers.write', order_detail: 'sales.read',
             order_create: 'sales.write', report_get: 'reports.read', account_show_infos: 'settings.read',
             account_edit: 'settings.write', data_list_delivery_men: 'settings.read', data_list_delivery_methods: 'settings.read',
@@ -312,6 +525,29 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.equal(toolByName.order_create.inputSchema.properties.idUser, undefined);
         assert.deepEqual(toolByName.stock_receive.securitySchemes, [{ type: 'oauth2', scopes: ['catalog.read', 'catalog.write'] }]);
         assert.equal(toolByName.stock_receive.annotations.readOnlyHint, false);
+        assert.equal(toolByName.stock_receive.annotations.destructiveHint, true);
+        assert.deepEqual(toolByName.purchase_capabilities.securitySchemes, [{ type: 'oauth2', scopes: [] }]);
+        for (const [name, scopes] of Object.entries(productionAndDispatchScopes)) {
+            assert.deepEqual(toolByName[name].securitySchemes, [{ type: 'oauth2', scopes }], name);
+            assert.equal(toolByName[name].annotations.openWorldHint, ['purchase_order_dispatch', 'purchase_reminder_send'].includes(name));
+        }
+        for (const [name, scopes] of Object.entries({
+            purchase_material_value: ['materials.write', 'purchase_costs.write'],
+            material_reorder_suggest: ['materials.read', 'purchase_orders.read'],
+            purchase_direct_receive: ['receipts.write'],
+            purchase_expense_mark_paid: ['expenses.read', 'expenses.settle'],
+            purchase_expense_attachment_get: ['expenses.read', 'expense_files.read'],
+            purchase_expense_attachment_add: ['expenses.write', 'expense_files.write'],
+        })) assert.deepEqual(toolByName[name].securitySchemes, [{ type: 'oauth2', scopes }], name);
+        assert.deepEqual(toolByName.purchase_order_receive.securitySchemes, [
+            { type: 'oauth2', scopes: ['purchase_orders.read', 'receipts.write'] },
+        ]);
+        assert.deepEqual(toolByName.stock_receipt_correct.securitySchemes, [
+            { type: 'oauth2', scopes: ['receipts.read', 'receipts.correct'] },
+        ]);
+        assert.deepEqual(toolByName.purchase_stock_valuation.securitySchemes, [
+            { type: 'oauth2', scopes: ['purchase_orders.read', 'purchase_costs.read'] },
+        ]);
         for (const name of ['order_create', 'order_edit', 'stock_receive']) {
             assert.ok(toolByName[name].inputSchema.required.includes('idempotencyKey'));
             assert.equal(toolByName[name].annotations.idempotentHint, true);
@@ -372,8 +608,181 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             assert.equal(workerCalls.length, 0);
         };
         await claudeChallenge('order_detail', { order_id: 7 }, 'sales.read');
+        await claudeChallenge('customer_statement', { customerID: 8, from: '2026-03-01', to: '2026-04-01' },
+            'sales.read payments.read customers.read');
+        await claudeChallenge('order_list', { customerID: 8, paymentMethodID: 2 }, 'sales.read customers.read payments.read');
+        await claudeChallenge('order_get', { orderID: 12, include: ['customer', 'documents'] }, 'sales.read customers.read invoices.read');
+        for (const { name, args, scopes } of merchantCases) {
+            const requiresSettings = scopes.includes('settings.read');
+            if (requiresSettings) timelineAccess = 'settings.write';
+            const required = args.customer_id ? [...new Set([...scopes, 'customers.read'])] : scopes;
+            await claudeChallenge(name, args, required.join(' '));
+            if (requiresSettings) timelineAccess = 'settings.read settings.write';
+        }
+        assert.deepEqual(merchantWrites, []);
+        shopCanReadSales = true;
+        shopCanReadCustomers = false;
+        await claudeChallenge('order_fulfillment_get', { order_id: 12, include_address: true }, 'sales.read customers.read');
+        await claudeChallenge('order_shipment_get', { order_id: 12, include_address: true }, 'sales.read customers.read');
+        shopCanReadCustomers = true;
+        await claudeChallenge('order_get', { orderID: 12, include: ['documents'] }, 'sales.read invoices.read');
+        await claudeChallenge('payment_list', {}, 'sales.read payments.read');
+        await claudeChallenge('report_vat', reportDates, 'reports.read');
+        await claudeChallenge('report_sales_breakdown', { ...reportDates, axis: 'product' }, 'reports.read');
+        await claudeChallenge('order_document_list', { orderID: 100 }, 'sales.read invoices.read');
+        await claudeChallenge('order_dispatch', {}, 'sales.read invoices.read customers.read invoices.send');
+        await claudeChallenge('product_create', { fields: { buying_price: '1.00' } }, 'catalog.write catalog.read purchase_costs.read purchase_costs.write');
+        catalogAccess = 'catalog.read';
+        catalogAccess = 'catalog.read catalog.write';
+        assert.equal(toolByName.order_dispatch.annotations.openWorldHint, true);
+        await claudeChallenge('order_document_download', { orderID: 100, documentID: 'quote' }, 'sales.read invoices.read');
+        timelineAccess = 'reports.read';
+        await claudeChallenge('report_sales_breakdown', { ...reportDates, axis: 'seller' }, 'reports.read settings.read');
+        assert.deepEqual(reportReads, []);
+        timelineAccess = 'settings.read settings.write';
+        const conditional = [
+            ['product_list', { departmentID: 7, atOrBelowThreshold: true, fields: ['name', 'department_name', 'buying_price'] }, 'catalog.read purchase_costs.read'],
+            ['inventory_balances', { includeExpected: true, atOrBelowThreshold: false }, 'catalog.read purchase_orders.read'],
+        ];
+        for (const [name, args, scopes] of conditional) await claudeChallenge(name, args, scopes);
+        shopClient = chatGptClient;
+        for (const [name, args, scopes] of conditional) {
+            const denied = (await (await toolsCall(name, args)).json()).result;
+            assert.ok(denied._meta['mcp/www_authenticate'][0].includes('scope="' + scopes + '"'), name);
+        }
+        assert.deepEqual(inventoryReads, []);
+        const denied = (await (await toolsCall('order_list', { paymentMethodID: 2 })).json()).result;
+        assert.match(denied._meta['mcp/www_authenticate'][0], /scope="sales.read payments.read".*error="insufficient_scope"/);
+        assert.deepEqual(merchantReads, []);
+        shopCanWriteCustomers = true;
+        catalogAccess = 'payments.read catalog.read catalog.write';
+        for (const { name, args, payload, path, body, method, key, query } of merchantCases) {
+            const result = (await (await toolsCall(name, args)).json()).result;
+            assert.deepEqual(result.structuredContent, payload, name + ' ' + JSON.stringify(result.content));
+            assert.deepEqual(merchantWrites.shift(), { path, method, query: { shop_id: '31', ...query }, body, key });
+        }
+        shopCanWriteCustomers = false;
+        catalogAccess = 'catalog.read catalog.write';
+        const page = { data: [], pagination: { next_cursor: null } };
+        assert.deepEqual((await (await toolsCall('order_list', { customerID: 8 })).json()).result.structuredContent, page);
+        catalogAccess = 'payments.read';
+        assert.deepEqual((await (await toolsCall('payment_list', { orderID: 12 })).json()).result.structuredContent, page);
+        assert.deepEqual(merchantReads, [
+            ['/api/partner/v1/orders', { shop_id: '31', customer_id: '8' }],
+            ['/api/partner/v1/payments', { shop_id: '31', order_id: '12' }],
+        ]);
+        for (const [name, args, scopes] of conditional) {
+            catalogAccess = scopes;
+            const response = (await (await toolsCall(name, args)).json()).result;
+            assert.deepEqual(response.structuredContent, page, name);
+        }
+        assert.deepEqual(inventoryReads, [
+            ['/api/partner/v1/products', { shop_id: '31', department_id: '7', at_or_below_threshold: 'true', fields: 'name,department_name,buying_price' }],
+            ['/api/partner/v1/inventory/balances', { shop_id: '31', include_expected: 'true', at_or_below_threshold: 'false' }],
+        ]);
+        catalogAccess = 'reports.read invoices.read';
+        for (const [name, args, path, query, expected] of detailed) {
+            const result = (await (await toolsCall(name, args)).json()).result;
+            assert.deepEqual(result.structuredContent, expected, name);
+            assert.deepEqual(reportReads.shift(), [path, { ...query, shop_id: '31' }]);
+            if (name === 'order_document_download') {
+                assert.equal(result.content[1].type, 'resource');
+                assert.equal(result.content[1].resource.blob, pdfBytes.toString('base64'));
+            }
+        }
+        catalogAccess = 'catalog.read catalog.write';
+        shopCanReadSales = false;
+        shopClient = claudeClient;
+        await claudeChallenge('purchase_order_receive', {}, 'purchase_orders.read receipts.write');
+        await claudeChallenge('purchase_order_dispatch', {}, 'purchase_orders.send purchase_orders.write purchase_costs.read');
+        await claudeChallenge('production_batch_create', {}, 'production.write materials.write catalog.write');
+        await claudeChallenge('purchase_expense_create', { payment: 'paid' }, 'expenses.write expenses.settle');
+        await claudeChallenge('purchase_material_initialize', { stockValue: 0 }, 'materials.write purchase_costs.write');
+        await claudeChallenge('purchase_direct_receive', { lines: [{ destination: 'material', purchaseCost: 9 }] },
+            'receipts.write materials.write purchase_costs.write');
+        const zeroPrice = { productID: 2, quantity: '1', unitBuyingPriceHT: '0' };
+        const updatePrice = { ...zeroPrice, unitBuyingPriceHT: '1.2300', updateProductBuyingPrice: true };
+        await claudeChallenge('stock_receive', { items: [zeroPrice] }, 'catalog.read catalog.write purchase_costs.write');
+        await claudeChallenge('stock_receive', { items: [updatePrice] }, 'catalog.read catalog.write purchase_costs.write purchase_costs.read');
+        await claudeChallenge('purchase_direct_receive', { lines: [{ destination: 'article', unitBuyingPriceHT: '0' }] },
+            'receipts.write catalog.write purchase_costs.write');
+        await claudeChallenge('purchase_direct_receive', { lines: [{ destination: 'article', unitBuyingPriceHT: '9', updateProductBuyingPrice: true }] },
+            'receipts.write catalog.write purchase_costs.write purchase_costs.read catalog.read');
+        await claudeChallenge('purchase_order_create_draft', { lines: [{ materialID: 2, suggestionVersion: 'sample' }] },
+            'purchase_orders.write materials.read purchase_orders.read');
+        const availability = { staff_id: 7, duration_minutes: 45, from: '2026-12-20', to: '2026-12-21' };
+        await claudeChallenge('agenda_availability', availability, 'agenda.read');
+        await claudeChallenge('agenda_appointment_create', { customer_id: 5 },
+            'agenda.write agenda.read sales.write sales.read catalog.read customers.read');
+        agendaAccess = 'agenda.write';
+        await claudeChallenge('agenda_appointment_update', {}, 'agenda.write agenda.read');
+        agendaAccess = 'agenda.read';
+        await claudeChallenge('agenda_appointment_transition', {}, 'agenda.write agenda.read');
+        assert.deepEqual(agendaCalls, []);
+        const slots = (await (await toolsCall('agenda_availability', availability)).json()).result;
+        assert.equal(slots.structuredContent.data.reserved, false);
+        assert.deepEqual(agendaCalls, [['POST', { shop_id: '31' }, availability]]);
+        agendaAccess = '';
+        const timelineEvent = { title: 'Market', business_date: '2026-12-01', idempotency_key: 'manual-8' };
+        const missingTimeline = await request('tools/call', { name: 'timeline_create_event', arguments: timelineEvent });
+        assert.equal(missingTimeline.status, 401);
+        assert.match(missingTimeline.headers.get('www-authenticate'), /scope="timeline.write"/);
+        timelineAccess = 'timeline.read';
+        await claudeChallenge('timeline_create_event', timelineEvent, 'timeline.write');
+        await claudeChallenge('timeline_get_range', {}, 'reports.read');
+        await claudeChallenge('account_show_infos', {}, 'settings.read');
+        timelineAccess = 'timeline.write';
+        await claudeChallenge('timeline_list_events', {}, 'timeline.read');
+        await claudeChallenge('account_edit', {}, 'settings.write');
+        assert.deepEqual(timelineCalls, []);
+        for (const client of [claudeClient, chatGptClient]) {
+            shopClient = client;
+            for (const permission of ['timeline', 'settings']) {
+                timelineAccess = permission + '.read';
+                const groups = (await (await toolsCall('timeline_list_groups', {})).json()).result;
+                assert.equal(groups.structuredContent.data[0].name, 'Trade fair');
+                assert.deepEqual(timelineCalls.shift(), {
+                    path: '/api/partner/v1/timeline/groups', method: 'GET', query: { shop_id: '31' },
+                    body: undefined, key: undefined, version: undefined,
+                });
+                if (client === chatGptClient) {
+                    const denied = (await (await toolsCall('timeline_create_event', timelineEvent)).json()).result;
+                    assert.match(denied._meta['mcp/www_authenticate'][0], /scope="timeline.write".*insufficient_scope/);
+                }
+                timelineAccess = permission + '.write';
+                const created = (await (await toolsCall('timeline_create_event', timelineEvent)).json()).result;
+                assert.deepEqual(created.structuredContent, { id: 8, replayed: false });
+                assert.deepEqual(timelineCalls.shift(), {
+                    path: '/api/partner/v1/timeline/events', method: 'POST', query: { shop_id: '31' },
+                    body: { title: 'Market', business_date: '2026-12-01' }, key: 'manual-8', version: undefined,
+                });
+            }
+        }
+        const patch = await toolsCall('timeline_update_event', {
+            event_id: 8, expected_version: orderVersion, register_ids: [], confirmed: true,
+        });
+        assert.equal((await patch.json()).result.structuredContent.id, 8);
+        assert.deepEqual(timelineCalls.shift(), {
+            path: '/api/partner/v1/timeline/events/8', method: 'PATCH', query: { shop_id: '31' },
+            body: { register_ids: [] }, key: undefined, version: '"' + orderVersion + '"',
+        });
+        timelineAccess = 'reports.read';
+        const bounds = (await (await toolsCall('timeline_get_range', {})).json()).result;
+        assert.equal(bounds.structuredContent.today, '2026-12-01');
+        assert.equal(timelineCalls.shift().path, '/api/partner/v1/timeline/range');
+        shopClient = claudeClient;
+        timelineAccess = 'settings.read settings.write';
         await claudeChallenge('get_async_operation', { operationKind: 'export', operationId: 'd'.repeat(32) }, 'reports.read');
         assert.equal((await request('tools/list', {}, { Authorization: 'Bearer ' + shopToken })).status, 200);
+        const shopHeaders = { Authorization: 'Bearer ' + shopToken };
+        const resources = await request('resources/list', {}, shopHeaders);
+        assert.equal(resources.status, 200, await resources.clone().text());
+        const pages = (await resources.json()).result.resources;
+        assert.ok(pages.some(page => page.uri === 'kash://guide/start'));
+        assert.ok(!pages.some(page => page.uri === 'kash://guide/application'));
+        const reading = await request('resources/read', { uri: 'kash://guide/receiving' }, shopHeaders);
+        assert.equal(reading.status, 200, await reading.clone().text());
+        assert.match((await reading.json()).result.contents[0].text, /purchase_capabilities/);
         shopClient = claudeClient + '/other';
         const otherClient = await toolsCall('order_detail', { order_id: 7 });
         assert.equal(otherClient.status, 200);
@@ -421,10 +830,11 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         ]);
         const catalog = await toolsCall('data_list_products', { limit: 1 });
         assert.deepEqual((await catalog.json()).result.structuredContent,
-            { items: [coffee], nextCursor: '2' });
+            { items: [coffeeListed], nextCursor: '2' });
         const nextCatalog = await toolsCall('data_list_products', { limit: 1, cursor: '2' });
         assert.deepEqual((await nextCatalog.json()).result.structuredContent,
-            { items: [{ id: '4', title: 'Coffee', price: '2.00', barcode: '', stock: null }], nextCursor: null });
+            { items: [{ id: '4', title: 'Coffee', price: '2.00', barcode: '', stock: null,
+                deptID: '0', deptName: null, stockAlert: null, stockThreshold: null, stockThresholdSource: null }], nextCursor: null });
         assert.deepEqual(workerCalls.splice(0).map(({ path, values }) => ({ path, values })), [
             { path: '/api/partner/v1/products', values: { limit: '1', shop_id: '31' } },
             { path: '/api/partner/v1/products', values: { limit: '1', after_id: '2', shop_id: '31' } },
@@ -434,7 +844,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         workerStatus = 503;
         const fallbackCatalog = await toolsCall('data_list_products', { limit: 1, cursor: '2' });
         assert.deepEqual((await fallbackCatalog.json()).result.structuredContent,
-            { items: [{ ...coffee, id: '4' }], nextCursor: null });
+            { items: [{ ...coffee, id: '4', ...defaultThreshold }], nextCursor: null });
         workerStatus = 403;
         const deniedCatalog = await toolsCall('data_list_products', { limit: 1, cursor: '2' });
         assert.equal((await deniedCatalog.json()).result.isError, true);
@@ -446,6 +856,30 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         ]);
 
         const delivery = { supplier: 'Café', items: [{ productID: '2', quantity: 3 }] };
+        const deliveryArgs = {
+            orderID: '13', expectedVersion: orderVersion, idempotencyKey: 'bl-13',
+            lines: [{ orderLineID: '71', packs: '2', packSize: '3' }],
+        };
+        shopClient = chatGptClient;
+        const missingAccess = await request('tools/call', { name: 'purchase_order_receive', arguments: deliveryArgs });
+        assert.equal(missingAccess.status, 401);
+        assert.match(missingAccess.headers.get('www-authenticate'), /scope="purchase_orders.read receipts.write"/);
+        for (const access of ['catalog.read catalog.write', 'purchase_orders.read', 'receipts.write']) {
+            catalogAccess = access;
+            const denied = (await (await toolsCall('purchase_order_receive', deliveryArgs)).json()).result;
+            assert.match(denied._meta['mcp/www_authenticate'][0], /scope="purchase_orders.read receipts.write".*insufficient_scope/);
+        }
+        assert.deepEqual(purchaseCalls, []);
+        catalogAccess = 'purchase_orders.read receipts.write';
+        for (const replayed of [false, true]) {
+            const result = (await (await toolsCall('purchase_order_receive', deliveryArgs)).json()).result;
+            assert.deepEqual(result.structuredContent, { data: linkedDelivery, replayed });
+            assert.ok(!JSON.stringify(result).includes(serviceToken));
+            assert.deepEqual(purchaseCalls.at(-1), {
+                method: 'POST', query: { shop_id: '31' }, key: 'bl-13',
+                body: { expected_version: orderVersion, lines: [{ order_line_id: '71', packs: '2', pack_size: '3' }] },
+            });
+        }
         const receiveArgs = { ...delivery, idempotencyKey: 'receipt-1' };
         for (const access of ['catalog.read', 'catalog.write']) {
             catalogAccess = access;
@@ -466,6 +900,38 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             { path: '/api/partner/v1/product-lookup', method: 'GET', query: { shop_id: '31', barcode: coffee.barcode }, body: undefined, key: undefined },
             { path: '/api/partner/v1/stock-receipts', method: 'POST', query: { shop_id: '31' }, body: delivery, key: 'receipt-1' },
         ]);
+        catalogAccess = 'catalog.read catalog.write purchase_costs.write';
+        const deniedPriceUpdate = (await (await toolsCall('stock_receive', {
+            items: [updatePrice], idempotencyKey: 'denied-update',
+        })).json()).result;
+        assert.match(deniedPriceUpdate._meta['mcp/www_authenticate'][0], /purchase_costs.read.*insufficient_scope/);
+        assert.deepEqual(stockCalls, []);
+        const zeroResult = (await (await toolsCall('stock_receive', { items: [zeroPrice], idempotencyKey: 'free' })).json()).result;
+        assert.deepEqual(zeroResult.structuredContent, receipt);
+        assert.deepEqual(stockCalls.shift().body.items, [zeroPrice]);
+        catalogAccess += ' purchase_costs.read receipts.write';
+        const pricedItems = Array.from({ length: 500 }, (_, i) => ({ ...updatePrice, productID: i + 1 }));
+        const fullReceipt = (await (await toolsCall('stock_receive', { items: pricedItems, idempotencyKey: 'full' })).json()).result;
+        assert.deepEqual(fullReceipt.structuredContent, receipt);
+        assert.deepEqual(stockCalls.shift().body.items, pricedItems);
+        const packed = pricedItems.map(({ productID }) => ({
+            productID, destination: 'article', packs: '1', unitBuyingPriceHT: '1', updateProductBuyingPrice: true,
+        }));
+        const packedResult = (await (await toolsCall('purchase_direct_receive', {
+            confirmed: true, lines: packed, idempotencyKey: 'packed',
+        })).json()).result;
+        assert.deepEqual(packedResult.structuredContent?.data, directReceipt);
+        const packedLines = stockCalls.shift().body.lines;
+        assert.equal(packedLines.length, 500);
+        assert.deepEqual(packedLines[499], { destination: 'article', product_id: '500', packs: '1',
+            unit_buying_price_ht: '1', update_product_buying_price: true });
+        for (const [scopes, line] of [['receipts.read', lineWithoutCost], ['receipts.read purchase_costs.read', pricedLine]]) {
+            catalogAccess = scopes;
+            const readReceipt = (await (await toolsCall('stock_receipt_get', { receiptID: 11 })).json()).result.structuredContent.data;
+            assert.deepEqual(readReceipt.lines, [line]);
+            assert.deepEqual(readReceipt.revisions[0].changes, [{ before: line, after: line }]);
+        }
+        catalogAccess = 'catalog.read catalog.write';
         workerStatus = 409;
         const ambiguous = (await (await toolsCall('plu_get', { barcode: '000124' })).json()).result;
         assert.equal(ambiguous.isError, true);
@@ -669,10 +1135,13 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         const missingSettings = await toolsCall('data_list_delivery_men', {}, otherToken);
         assert.match((await missingSettings.json()).result._meta['mcp/www_authenticate'][0], /scope="settings.read".*error="insufficient_scope"/);
         const couriers = await toolsCall('data_list_delivery_men', { idboutique: 32 });
-        assert.deepEqual((await couriers.json()).result.structuredContent, { data: [{ id: '7', nom: 'Martin', prenom: 'Alex' }] });
+        assert.deepEqual((await couriers.json()).result.structuredContent, { data: [{ id: '7', nom: 'Martin', prenom: 'Alex', statut: '1' }] });
+        assert.deepEqual(merchantWrites.splice(0), [{ path: '/couriers', method: 'GET', query: { shop_id: '31' }, body: undefined, key: undefined }]);
+        const exportCouriers = await toolsCall('data_list_delivery_men', { format: 'csv' });
+        assert.match((await exportCouriers.json()).result.content[0].text, /7,Martin,Alex,1/);
         assert.deepEqual(workerCalls.splice(0), [{
             path: '/workers/getLivreurs.php', method: 'GET', ref: shopReference, idempotencyKey: undefined,
-            values: { idboutique: '31', shopID: '31', format: 'json' },
+            values: { idboutique: '31', shopID: '31', format: 'csv' },
         }]);
         const update = await toolsCall('account_edit', { shopName: 'Boutique', yavinSecret: 'ignored' });
         assert.deepEqual((await update.json()).result.structuredContent, { shop: '31' });

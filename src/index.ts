@@ -93,7 +93,7 @@ const LANDING_HTML = `<!DOCTYPE html>
           "name": "What is the Kash MCP server?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The Kash MCP server is a Model Context Protocol endpoint that lets any compatible AI tool read and write data in your Kash account — invoices, orders, customers, products, inventory and settings."
+            "text": "The Kash MCP server is a Model Context Protocol endpoint that lets any compatible AI tool read and write data in your Kash account — invoices, orders, customers, products, supplier deliveries, appointments, timeline events and settings."
           }
         },
         {
@@ -101,7 +101,7 @@ const LANDING_HTML = `<!DOCTYPE html>
           "name": "Is the Kash MCP server free?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. The MCP server is included with all Kash accounts at no extra cost."
+            "text": "Kash includes MCP access at no extra cost. Available features depend on your plan and permissions. Sending a purchase order by post costs five credits."
           }
         },
         {
@@ -413,12 +413,12 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
       <div>
         <div class="eyebrow">AI invoicing and POS assistant · MCP compatible</div>
         <h1 id="hero-heading">Your <em>AI invoicing and POS assistant</em></h1>
-        <p>The hosted OAuth pilot supports read-only catalog access for eligible Kash shops.</p>
+        <p>Connect with OAuth and choose what your assistant can read, change or send for the selected shop.</p>
         <p class="hero-lead">Kash lets you create invoices in seconds, then manage sales, orders, inventory, customers, and reports from ChatGPT, Claude, n8n, or any MCP-compatible AI tool — all in plain language.</p>
         <div class="hero-proof" aria-label="Main benefits">
           <span class="proof"><svg width="15" height="15" viewBox="0 0 15 15" fill="none"><path d="M3 2h6l3 3v8H3V2z" stroke="#3f78e0" stroke-width="1.3"/><path d="M9 2v3h3M5 8h5M5 10.5h4" stroke="#3f78e0" stroke-width="1.3" stroke-linecap="round"/></svg> Professional invoice in seconds</span>
           <span class="proof"><svg width="15" height="15" viewBox="0 0 15 15" fill="none"><path d="M7.5 1.8a5.7 5.7 0 1 0 0 11.4 5.7 5.7 0 0 0 0-11.4z" stroke="#16a34a" stroke-width="1.3"/><path d="M5 7.8l1.6 1.6L10.3 5.5" stroke="#16a34a" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> Built for services, retail, and hospitality</span>
-          <span class="proof"><svg width="15" height="15" viewBox="0 0 15 15" fill="none"><path d="M2.5 7.5h10M7.5 2.5v10" stroke="#d97706" stroke-width="1.4" stroke-linecap="round"/></svg> No setup, no code required</span>
+          <span class="proof"><svg width="15" height="15" viewBox="0 0 15 15" fill="none"><path d="M2.5 7.5h10M7.5 2.5v10" stroke="#d97706" stroke-width="1.4" stroke-linecap="round"/></svg> Connect without writing code</span>
         </div>
         <div class="ai-badges">
           <span>Works with</span>
@@ -668,19 +668,22 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
         <div class="promptcard fi0">
           <h3>Orders and POS</h3>
           <ul>
-            <li>“Create an invoice for table 4 after payment.”</li>
+            <li>“Which invoices are overdue in this shop?”</li>
             <li>“Record a sale of 2 coffees at table 4.”</li>
             <li>“Add a card payment to order 1042.”</li>
-            <li>“Show pending delivery orders for tonight.”</li>
+            <li>“Show the payments and credit notes on this customer’s statement.”</li>
           </ul>
         </div>
         <div class="promptcard fi0">
-          <h3>Reports and catalog</h3>
+          <h3>Reports and inventory</h3>
           <ul>
             <li>“What is my revenue this week?”</li>
-            <li>“Who are my best customers this month?”</li>
-            <li>“Add a product called Summer Tart at $4.50.”</li>
-            <li>“Which products are below their stock alert?”</li>
+            <li>“Show this month’s events on the timeline.”</li>
+            <li>“Find a free appointment for a haircut next Thursday.”</li>
+            <li>“Which products are below their alert threshold and how many units are on order?”</li>
+            <li>“Show the recorded stock changes for product 21 this week and check if the history covers the whole period.”</li>
+            <li>“Preview a partial delivery for supplier order 18.”</li>
+            <li>“Which materials should I reorder?”</li>
           </ul>
         </div>
       </div>
@@ -692,16 +695,16 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
     <div class="sin">
       <div class="sh fi0">
         <span class="se">Features</span>
-        <h2 id="features-heading">Everything Kash MCP covers</h2>
-        <p>A complete MCP server, seamlessly integrated with the key functions of your Kash account.</p>
+        <h2 id="features-heading">What you can do with Kash MCP</h2>
+        <p>Choose a shop and grant the permissions you need. Ask your assistant to check the shop and available actions before making changes.</p>
       </div>
       <div class="fg">
         <div class="fc fi0"><div class="fi" style="background:#fffbeb"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M3 3h9l4 4v10H3V3z" stroke="#d97706" stroke-width="1.4" stroke-linejoin="round"/><path d="M12 3v4h4M6 10h8M6 13h6" stroke="#d97706" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></div><h4>Invoices</h4><p>Create and retrieve invoices, prepare customer billing and follow up unpaid documents from plain language.</p></div>
         <div class="fc fi0"><div class="fi" style="background:#eef3fd"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><rect x="2" y="4" width="16" height="12" rx="2" stroke="#3f78e0" stroke-width="1.4"/><path d="M2 8h16" stroke="#3f78e0" stroke-width="1.4"/><path d="M5 12h4" stroke="#3f78e0" stroke-width="1.4" stroke-linecap="round"/></svg></div><h4>Orders & POS</h4><p>Create, edit and validate orders. Dine-in, takeaway, delivery, table service and payments.</p></div>
         <div class="fc fi0"><div class="fi" style="background:#ecfdf5"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M4 4h3l1.5 7h9l1.5-4.5H8" stroke="#16a34a" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="15.5" r="1.5" stroke="#16a34a" stroke-width="1.4"/><circle cx="15" cy="15.5" r="1.5" stroke="#16a34a" stroke-width="1.4"/></svg></div><h4>Product catalog</h4><p>Add, edit and remove products. Manage prices, barcodes, categories and stock information.</p></div>
         <div class="fc fi0"><div class="fi" style="background:#f5f3ff"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="7" r="3" stroke="#7c3aed" stroke-width="1.4"/><path d="M4 17c0-3.314 2.686-5 6-5s6 1.686 6 5" stroke="#7c3aed" stroke-width="1.4" stroke-linecap="round"/></svg></div><h4>Customers</h4><p>Manage customer files, contact details, purchase history, loyalty and balances.</p></div>
-        <div class="fc fi0"><div class="fi" style="background:#eef3fd"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><rect x="3" y="3" width="14" height="14" rx="2" stroke="#3f78e0" stroke-width="1.4"/><path d="M7 10h6M10 7v6" stroke="#3f78e0" stroke-width="1.4" stroke-linecap="round"/></svg></div><h4>Inventory</h4><p>Track stock, detect low-stock products and keep sales channels in sync.</p></div>
-        <div class="fc fi0"><div class="fi" style="background:#ecfdf5"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M10 3v4l3 2" stroke="#16a34a" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10" cy="10" r="7" stroke="#16a34a" stroke-width="1.4"/></svg></div><h4>Reports</h4><p>Ask for revenue, best customers, unpaid orders, daily reports and business summaries.</p></div>
+        <div class="fc fi0"><div class="fi" style="background:#eef3fd"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><rect x="3" y="3" width="14" height="14" rx="2" stroke="#3f78e0" stroke-width="1.4"/><path d="M7 10h6M10 7v6" stroke="#3f78e0" stroke-width="1.4" stroke-linecap="round"/></svg></div><h4>Purchases and stock</h4><p>Receive supplier orders, record expenses and preview how production will change material and product stock.</p></div>
+        <div class="fc fi0"><div class="fi" style="background:#ecfdf5"><svg width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M10 3v4l3 2" stroke="#16a34a" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10" cy="10" r="7" stroke="#16a34a" stroke-width="1.4"/></svg></div><h4>Reports and timeline</h4><p>Record a business event, check revenue and compare sales between events on the timeline.</p></div>
       </div>
     </div>
   </section>
@@ -717,7 +720,7 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
       <div class="hwrap">
         <div class="steps">
           <div class="step fi0"><div class="sn">1</div><h4>Add the MCP server</h4><p>Paste the server URL into ChatGPT, Claude, n8n or any compatible MCP client and connect your Kash account via OAuth.</p></div>
-          <div class="step fi0"><div class="sn">2</div><h4>Set up your account with the assistant</h4><p>Your AI assistant retrieves your business data, customers, products, and settings from your Kash account.</p></div>
+          <div class="step fi0"><div class="sn">2</div><h4>Choose permissions</h4><p>Select the shop and review the permissions. Include appointments, purchases or the activity timeline if you plan to use them.</p></div>
           <div class="step fi0"><div class="sn">3</div><h4>Ask for an invoice</h4><p>Type your request in plain language. Kash handles customers, invoice lines, orders, products and reports automatically.</p></div>
         </div>
         <div class="urlbox fi0">
@@ -745,7 +748,7 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
         </div>
         <div class="faqitem fi0">
           <button class="faqq" aria-expanded="false">What is the Kash MCP server?<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-          <div class="faqa">The Kash MCP server is a Model Context Protocol endpoint that lets compatible AI tools read and write data in your Kash account — invoices, orders, customers, products, inventory and settings.</div>
+          <div class="faqa">The Kash MCP server is a Model Context Protocol endpoint that lets compatible AI tools read and write data in your Kash account — invoices, orders, customers, products, supplier deliveries, appointments, timeline events and settings.</div>
         </div>
         <div class="faqitem fi0">
           <button class="faqq" aria-expanded="false">Which AI tools are compatible?<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
@@ -753,7 +756,7 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
         </div>
         <div class="faqitem fi0">
           <button class="faqq" aria-expanded="false">Is it free?<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-          <div class="faqa">Yes. The Kash MCP server is included with all Kash accounts at no extra cost.</div>
+          <div class="faqa">Kash includes MCP access at no extra cost. Available features depend on your plan and permissions. Sending a purchase order by post costs five credits.</div>
         </div>
         <div class="faqitem fi0">
           <button class="faqq" aria-expanded="false">Do I need to know how to code?<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
@@ -761,7 +764,7 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
         </div>
         <div class="faqitem fi0">
           <button class="faqq" aria-expanded="false">Is my data secure?<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-          <div class="faqa">Connections are authenticated through OAuth. Your business data stays in your Kash account and access can be revoked from your settings.</div>
+          <div class="faqa">The hosted connection uses OAuth. Your AI client receives the data returned by the tools it calls. Choose a trusted client, grant only the permissions you need and revoke access in Kash at any time.</div>
         </div>
       </div>
     </div>

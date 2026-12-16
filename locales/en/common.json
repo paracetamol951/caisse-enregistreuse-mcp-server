@@ -84,7 +84,7 @@
       "list": {
         "products": {
           "title": "List items",
-          "description": "Retrieve the list of articles (products) configured in the shop. Returns an array of products with fields like id, title, price, and departmentId. Optional parameter 'format' allows output as json, csv, or html."
+          "description": "List shop products. JSON includes deptID, deptName, stockAlert (product override), stockThreshold (effective value) and stockThresholdSource when available. Choose json, csv or html with format."
         },
         "departments": {
           "title": "List departments",
@@ -104,7 +104,7 @@
         },
         "delivery_men": {
           "title": "List couriers",
-          "description": "List external couriers linked to the connected shop."
+          "description": "List the shop’s couriers as text fields. Use courier_list for numeric IDs. STDIO requires a managed key and JSON. CSV and HTML are available in OAuth."
         },
         "delivery_methods": {
           "title": "List delivery methods",
@@ -116,7 +116,7 @@
         },
         "delivery_zones": {
           "title": "List delivery zones",
-          "description": "Return all configured delivery zones, including area names, postal codes, and applicable delivery fees or restrictions."
+          "description": "List configured delivery zones. Use delivery_quote for a fee and minimum at a specific time."
         },
         "relay_points": {
           "title": "List relay points",

@@ -3,6 +3,7 @@ import { z, ZodTypeAny } from 'zod';
 import { get, postSaleForm, saleCancellationOutput, saleWriteError } from '../support/http.js';
 import { t } from '../i18n/index.js';
 import { resolveAuth, type Ctx } from '../context.js';
+import { optionalDeliveryMethod } from '../schemas.js';
 
 type InferFromShape<S extends Record<string, ZodTypeAny>> = z.infer<z.ZodObject<S>>;
 
@@ -91,10 +92,7 @@ const SalesCreateShape = {
     payment: salePaymentMode.optional()
         .describe('Omit or use 0 or -2 for an unpaid quote, -1 for an unpaid invoice, or a positive Kash payment method ID to record payment.'),
     paymentAmount,
-    deliveryMethod: z.union([
-        z.number().int().min(0).max(6),
-        z.enum(['0', '1', '2', '3', '4', '5', '6'])
-    ]).transform((v) => Number(v)).optional().describe('Delivery method: 0=takeaway, 1=delivery, 2=on-site, 3=drive, 4=relay, 5=table service, 6=room service'),
+    deliveryMethod: optionalDeliveryMethod,
     idtable: z.union([z.number().int(), z.string()]).optional().describe('Table ID for table-service orders'),
     idcaisse: z.union([z.number().int(), z.string()]).optional().describe('Cash register ID'),
     numcouverts: z.union([z.number().int(), z.string()]).optional().describe('Number of covers/guests'),
@@ -121,10 +119,7 @@ const OrderEditShape = {
     publicComment: z.string().optional().describe('Comment visible on the receipt'),
     privateComment: z.string().optional().describe('Internal staff-only comment'),
     pagerNum: z.union([z.number().int(), z.string()]).optional().describe('Pager/buzzer number'),
-    deliveryMethod: z.union([
-        z.number().int().min(0).max(6),
-        z.enum(['0', '1', '2', '3', '4', '5', '6'])
-    ]).transform((v) => Number(v)).optional().describe('Delivery method: 0=takeaway, 1=delivery, 2=on-site, 3=drive, 4=relay, 5=table service, 6=room service'),
+    deliveryMethod: optionalDeliveryMethod,
     items: z.array(z.object(SalesItemShape)).optional().describe('New lines to append to the unvalidated order. Existing lines are kept.'),
 } satisfies Record<string, ZodTypeAny>;
 

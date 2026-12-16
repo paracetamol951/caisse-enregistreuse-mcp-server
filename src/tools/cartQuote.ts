@@ -12,21 +12,44 @@ const reference = z.number().int().min(1).max(2147483647);
 const quantity = z.number().min(0.001).max(10000).multipleOf(0.001);
 const variantIds = z.array(reference).max(5)
     .refine((ids) => new Set(ids).size === ids.length, 'Variant IDs must be unique.');
-const inputSchema = z.object({
-    lines: z.array(z.object({
-        item_id: reference.describe('Kash catalog item (PLU) ID.'),
-        quantity,
-        variant_ids: variantIds.optional().describe('Selected variant choice IDs.'),
-    }).strict()).min(1).max(100).refine((lines) => {
-        const groups = lines.map(({ item_id, variant_ids: ids = [] }) => [
-            item_id,
-            ...[...ids].sort((left, right) => left - right),
-        ].join(':'));
-        return new Set(groups).size === lines.length;
-    }, 'Combine quantities for identical catalog items and variant choices.'),
+const line = z.object({
+    item_id: reference.describe('Kash catalog item (PLU) ID.'),
+    quantity,
+    variant_ids: variantIds.optional().describe('Selected variant choice IDs.'),
+}).strict();
+const quotedLine = line.extend({
+    pack_id: reference.optional().describe('Group pack components using the same pack ID. Excludes menu_id.'),
+    menu_id: reference.optional().describe('Group menu components using the same menu ID. Excludes pack_id.'),
+}).refine(value => !value.menu_id || !value.pack_id, 'Choose a pack or menu per line.')
+    .refine(value => !value.menu_id || Number.isInteger(value.quantity), 'Menu components require whole units.');
+function distinctLines(lines: z.infer<typeof quotedLine>[]): boolean {
+    const groups = lines.map(({ item_id, variant_ids: ids = [], menu_id, pack_id }) => [
+        item_id, menu_id, pack_id, ...[...ids].sort((left, right) => left - right),
+    ].join(':'));
+    return new Set(groups).size === lines.length;
+}
+const duplicateLine = 'Combine quantities for identical items, choices and offers.';
+
+// Order writes, availability, loyalty and voucher tools still accept catalog lines only.
+export const cartQuoteInputSchema = z.object({
+    lines: z.array(line).min(1).max(100).refine(distinctLines, duplicateLine),
     context: context.optional().describe('Defaults to on_premises. Kash can reject contexts it cannot quote.'),
 }).strict();
-export { inputSchema as cartQuoteInputSchema };
+const inputSchema = cartQuoteInputSchema.extend({
+    lines: z.array(quotedLine).min(1).max(100).refine(distinctLines, duplicateLine),
+    customer_id: reference.optional().describe('Customer for eligible pricing rules. Requires customers.read.'),
+    cashbox_id: reference.optional().describe('Check register-specific rules. Requires settings.read.'),
+    zone_id: z.number().int().min(0).max(2147483647).optional().describe('Delivery zone, or 0 outside all zones. Requires settings.read.'),
+}).refine(input => input.zone_id === undefined || input.context === 'delivery', 'A zone requires delivery context.');
+
+export function cartQuoteScopes(args?: unknown) {
+    const scopes: ('catalog.read' | 'customers.read' | 'settings.read')[] = [cartQuoteScope];
+    if (args && typeof args === 'object') {
+        if ('customer_id' in args) scopes.push('customers.read');
+        if ('cashbox_id' in args || 'zone_id' in args) scopes.push('settings.read');
+    }
+    return scopes;
+}
 
 const decimal = z.string().regex(/^-?\d+(?:\.\d+)?$/);
 const amounts = { net: decimal, vat: decimal, gross: decimal };
@@ -47,6 +70,9 @@ const outputSchema = z.object({
     }).strict()),
     totals: z.object({ ...amounts, ...adjustments, fees: decimal }).strict(),
     taxes: z.array(z.object({ rate: decimal, ...amounts }).strict()),
+    applied_rules: z.array(z.object({
+        kind: z.enum(['pack', 'menu', 'discount', 'surcharge', 'automatic_item', 'delivery_fee']), name: z.string(),
+    }).strict()).optional(),
 }).strict();
 
 type CartInput = z.infer<typeof inputSchema>;
@@ -66,7 +92,7 @@ function registerCartTool(
 ): void {
     const tool = server.registerTool(cartQuoteToolName, {
         title: 'Calculate Kash cart',
-        description: 'Get an itemized quote and VAT totals from the connected Kash shop before checkout. Does not create a sale or reserve stock.',
+        description: 'Quote catalog items with optional pack or menu selections, customer, register and delivery zone. Review applied rules, tax and fees included in gross. No sale or stock reservation.',
         inputSchema: inputSchema.shape,
         outputSchema: outputSchema.shape,
         annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -102,7 +128,13 @@ async function requestCartQuote(
             case 403: return cartError('The Kash connection cannot quote carts for this shop.');
             case 400: return cartError('Kash rejected the cart arguments.');
             case 404: return cartError('Kash could not find a cart reference in the connected shop.');
-            case 422: return cartError('Kash cannot quote this cart with the selected items or context.');
+            case 422: {
+                const error = (await response.json().catch(() => null))?.error?.code;
+                if (error === 'invalid_combination') return cartError('[invalid_combination] Check the selected pack or menu components and their required quantities.');
+                if (error === 'delivery_minimum') return cartError('[delivery_minimum] This cart is below the shop delivery minimum.');
+                if (error === 'unsupported_pricing') return cartError('[unsupported_pricing] Check the offers, delivery zone and pricing options in Kash.');
+                return cartError('Kash cannot quote this cart with the selected items or context.');
+            }
         }
         if (!response.ok) return cartError('The Kash cart quote is temporarily unavailable.');
 
@@ -124,11 +156,11 @@ export function registerOAuthCartQuoteTool(
 ): void {
     const { grant, issuer, serviceToken, challenge } = options;
     registerCartTool(server, async (input) => {
-        const scopes = [cartQuoteScope];
+        const scopes = cartQuoteScopes(input);
         const reconnect = () => cartError('Reconnect your Kash account to quote carts.', challenge(scopes, 'invalid_token'));
         if (!grant) return reconnect();
-        if (!grant.scopes.has(cartQuoteScope)) {
-            return cartError('Authorize access to the Kash catalog.', challenge(scopes, 'insufficient_scope'));
+        if (scopes.some(scope => !grant.scopes.has(scope))) {
+            return cartError('Authorize the permissions required for this cart.', challenge(scopes, 'insufficient_scope'));
         }
         if (!grant.shopId) return reconnect();
 

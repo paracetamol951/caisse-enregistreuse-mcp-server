@@ -24,8 +24,10 @@
     "static",
     "locales",
     "manifest.template.json",
-    "doc/async-operations.md",
-    "README.md"
+    "doc/*.md",
+    "ChatGPT-MCP.png",
+    "README.md",
+    "SKILL.md"
   ],
   "engines": {
     "node": ">=24"

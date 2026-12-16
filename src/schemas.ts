@@ -1,5 +1,10 @@
 import { z } from 'zod';
 
+const handoffMethods = 'Use 0 for takeaway, 1 for delivery, 2 for dining in, 3 for drive-through, 4 for counter service, 5 for pickup location and 6 for parcel shipment.';
+export const deliveryMethodId = z.number().int().min(0).max(6).describe(handoffMethods);
+const deliveryMethodValue = z.union([deliveryMethodId, z.enum(['0', '1', '2', '3', '4', '5', '6'])]);
+export const optionalDeliveryMethod = deliveryMethodValue.transform(Number).optional().describe(handoffMethods);
+
 export const ClientSchema = z.object({
     nom: z.string().optional(),
     prenom: z.string().optional(),
@@ -56,10 +61,7 @@ export const SalesCreateInput = z.object({
     apiKey: z.string(),*/
     idUser: z.number().int().optional(),
     payment: z.union([z.literal(-2), z.literal(-1), z.number()]).optional(),
-    deliveryMethod: z.union([
-        z.number().int().min(0).max(6),
-        z.enum(['0', '1', '2', '3', '4', '5', '6'])
-    ]).optional(),
+    deliveryMethod: deliveryMethodValue.optional(),
     idtable: z.number().int().optional(),
     idcaisse: z.number().int().optional(),
     numcouverts: z.number().int().optional(),

@@ -1,12 +1,15 @@
 import express, { type Express, type Request, type Response } from 'express';
 import { toNodeHandler, toWebRequest } from '@modelcontextprotocol/node';
-import { createMcpHandler, isLegacyRequest, isSpecType, Server } from '@modelcontextprotocol/server';
+import { createMcpHandler, isLegacyRequest, isSpecType, PROTOCOL_VERSION_META_KEY, ResourceNotFoundError, Server } from '@modelcontextprotocol/server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { isJSONRPCRequest, isJSONRPCResultResponse, ListToolsResultSchema, type JSONRPCMessage, type RequestId } from '@modelcontextprotocol/sdk/types.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { isJSONRPCRequest, isJSONRPCResultResponse, ListToolsRequestSchema, ListToolsResultSchema, type ListToolsResult, type JSONRPCMessage, type RequestId } from '@modelcontextprotocol/sdk/types.js';
+import { sendDiscovery, ToolDiscovery } from './toolDiscovery.js';
 import { z } from 'zod';
+import { guideInstructions, guidePages, registerGuide, type GuideProfile } from '../resources/guide.js';
 import { asyncOperationScopes, registerOAuthAsyncOperationTools } from '../tools/asyncOperations.js';
 import { registerOAuthCartQuoteTool } from '../tools/cartQuote.js';
 import { registerOAuthDiscountVoucherTools } from '../tools/discountVouchers.js';
@@ -14,6 +17,13 @@ import { registerOAuthLoyaltyGiftCardTools } from '../tools/loyaltyGiftCards.js'
 import { partnerApplicationScopes, partnerApplicationToolScopes, registerHostedPartnerApplicationTools } from '../tools/partnerApplications.js';
 import { registerOAuthPartnerReadTools } from '../tools/partnerReads.js';
 import { registerOAuthStockTools } from '../tools/stock.js';
+import { departmentAndThreshold } from '../tools/inventory.js';
+import { registerOAuthPurchaseTools } from '../tools/purchases.js';
+import { registerOAuthTimelineTools } from '../tools/timeline.js';
+import { registerOAuthAgendaTools } from '../tools/agenda.js';
+import { registerOAuthMerchantReads } from '../tools/merchantReads.js';
+import { registerOAuthMerchantWrites } from '../tools/merchantWrites.js';
+import { hasPartnerScope } from './partnerDomainTools.js';
 import { kashOAuthScopes, kashOAuthToolScopes, kashProductScope, registerKashOAuthWorkerTools, type KashOAuthGrant } from './kashOAuthTools.js';
 import { callPartnerRead, KashReadError } from './partnerReadTransport.js';
 
@@ -21,6 +31,17 @@ import { callPartnerRead, KashReadError } from './partnerReadTransport.js';
 const mcpRequestBodyLimit = 1536 * 1024;
 // OAuth orders allow 150 items with six fields and five variation IDs per item.
 const maxToolInputElements = 2048;
+
+// Each array entry and each field count toward the SDK limit. Only a single direct
+// receipt may need more than the default. The API body limit is checked separately.
+function toolElementLimit(messages: unknown[], partner: boolean) {
+    if (partner || messages.length !== 1) return maxToolInputElements;
+    const call = messages[0] as { method?: unknown; params?: { name?: unknown } } | null;
+    if (call?.method !== 'tools/call') return maxToolInputElements;
+    if (call.params?.name === 'stock_receive') return 3 + 500 * (1 + 4);
+    if (call.params?.name === 'purchase_direct_receive') return 4 + 500 * (1 + 7);
+    return maxToolInputElements;
+}
 
 const serverInfo = { name: 'kash-catalog', version: '1.0.0' };
 const claudeClientId = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
@@ -44,6 +65,10 @@ const introspectionResponse = z.discriminatedUnion('active', [
 const product = z.object({
     id: z.string(), title: z.string(), price: z.string(),
     barcode: z.string().optional(), stock: z.string().nullable().optional(), buyingPrice: z.string().optional(),
+    deptID: z.string().regex(/^[0-9]+$/).optional(), deptName: departmentAndThreshold.shape.department_name.optional(),
+    stockAlert: departmentAndThreshold.shape.stock_threshold_override.optional().describe('Custom product threshold. Null for the shop default or untracked stock.'),
+    stockThreshold: departmentAndThreshold.shape.stock_threshold.optional().describe('Effective alert threshold. Null for untracked stock.'),
+    stockThresholdSource: departmentAndThreshold.shape.stock_threshold_source.optional(),
 });
 const catalogResponse = z.object({
     items: z.array(product).max(50),
@@ -53,6 +78,8 @@ const partnerCatalogPage = z.object({
     data: z.array(z.object({
         id: z.number().int().positive().safe(), name: z.string(), short_name: z.string(), price: z.string(),
         barcode: z.string().optional(), stock_quantity: z.string().nullable().optional(), buying_price: z.string().optional(),
+        department_id: z.number().int().nonnegative().safe().optional(),
+        ...departmentAndThreshold.partial().shape,
     })).max(50),
     pagination: z.object({ next_cursor: z.string().nullable() }),
 });
@@ -123,30 +150,69 @@ class KashMcpLegacyTransport extends StreamableHTTPServerTransport {
     }
 }
 
-async function serveModernMcp(tools: McpServer, req: Request, res: Response): Promise<void> {
-    // Share the existing tool registry and validators with the legacy HTTP transport.
-    async function callRegistry<T>(run: (client: Client) => Promise<T>): Promise<T> {
-        const client = new Client({ name: 'kash-tool-registry', version: '1.0.0' });
-        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-        try {
-            await tools.connect(serverTransport);
-            await client.connect(clientTransport);
-            return await run(client);
-        } finally {
-            await client.close();
-            await tools.close();
-        }
+async function callRegistry<T>(tools: McpServer, run: (client: Client) => Promise<T>): Promise<T> {
+    const client = new Client({ name: 'kash-tool-registry', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+        await tools.connect(serverTransport);
+        await client.connect(clientTransport);
+        return await run(client);
+    } finally {
+        await client.close();
+        await tools.close();
     }
+}
 
+type ListTools = (cursor?: string) => Promise<ListToolsResult>;
+
+async function serveLegacyDiscovery(req: Request, res: Response, list: ListTools): Promise<void> {
+    // Let the same SDK check the protocol, parameters and request ID on every hit.
+    const server = new McpServer(serverInfo, { capabilities: { tools: {} } });
+    let listed = false;
+    server.server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => {
+        const result = await list(params?.cursor);
+        listed = true;
+        return result;
+    });
+    const transport = new WebStandardStreamableHTTPServerTransport({
+        sessionIdGenerator: undefined, enableJsonResponse: true, maxRequestBodySize: mcpRequestBodyLimit,
+    });
+    try {
+        await server.connect(transport);
+        await sendDiscovery(req, res, (request, options) => transport.handleRequest(request, { parsedBody: options?.parsedBody }), () => listed);
+    } finally {
+        await server.close();
+    }
+}
+
+async function serveModernMcp(
+    registry: () => McpServer, list: ListTools, req: Request, res: Response, profile: GuideProfile
+): Promise<void> {
+    let listed = false;
+    const pages = guidePages(profile);
     const handler = createMcpHandler(() => {
-        const server = new Server(serverInfo, { capabilities: { tools: {} } });
+        const server = new Server(profile === 'partner' ? { ...serverInfo, name: 'kash-partner-application' } : serverInfo, {
+            capabilities: { tools: {}, resources: {} },
+            instructions: guideInstructions(profile),
+        });
+        server.setRequestHandler('resources/list', async () => ({
+            resources: pages.map(({ uri, name, description, mimeType }) => ({ uri, name, description, mimeType })),
+        }));
+        server.setRequestHandler('resources/templates/list', async () => ({ resourceTemplates: [] }));
+        server.setRequestHandler('resources/read', async ({ params }) => {
+            const page = pages.find(item => item.uri === params.uri);
+            if (!page) throw new ResourceNotFoundError(params.uri);
+            const { uri, mimeType, text } = page;
+            return { contents: [{ uri, mimeType, text }] };
+        });
         server.setRequestHandler('tools/list', async ({ params }) => {
-            const result: unknown = await callRegistry(client => client.listTools({ cursor: params?.cursor }));
+            const result: unknown = await list(params?.cursor);
             if (!isSpecType.ListToolsResult(result)) throw new Error('Invalid Kash tool list');
-            return { ...result, tools: result.tools.map(withSecuritySchemes) };
+            listed = true;
+            return result;
         });
         server.setRequestHandler('tools/call', async ({ params }) => {
-            const result: unknown = await callRegistry(client => client.callTool({
+            const result: unknown = await callRegistry(registry(), client => client.callTool({
                 name: params.name,
                 arguments: params.arguments,
             }));
@@ -156,13 +222,18 @@ async function serveModernMcp(tools: McpServer, req: Request, res: Response): Pr
         return server;
     }, { legacy: 'reject', maxRequestBodySize: mcpRequestBodyLimit });
     try {
-        await toNodeHandler(handler)(req, res, req.body);
+        if (req.body?.method === 'tools/list') {
+            await sendDiscovery(req, res, (request, options) => handler.fetch(request, options), () => listed);
+        } else {
+            await toNodeHandler(handler)(req, res, req.body);
+        }
     } finally {
         await handler.close();
     }
 }
 
 export function mountKashOAuthMcp(app: Express): void {
+    const discovery = new ToolDiscovery();
     const issuerUrl = httpsUrl(process.env.MCP_KASH_OAUTH_ISSUER || 'https://kash.click');
     const issuer = issuerUrl.origin;
     const resource = httpsUrl(process.env.MCP_KASH_OAUTH_RESOURCE || 'https://mcp.kash.click/mcp');
@@ -237,7 +308,7 @@ export function mountKashOAuthMcp(app: Express): void {
             }
             const granted = new Set(authResult.scope.split(/\s+/));
             // Use the issuer's client identity. ChatGPT handles scope challenges in the tool result.
-            if (!partner && authResult.client_id === claudeClientId && scopes.some(scope => !granted.has(scope))) {
+            if (!partner && authResult.client_id === claudeClientId && scopes.some(scope => !hasPartnerScope(granted, scope))) {
                 reject(403, scopes, 'insufficient_scope');
                 return;
             }
@@ -250,18 +321,44 @@ export function mountKashOAuthMcp(app: Express): void {
             grant = { scopes: granted, tokenRef: authResult.token_ref, shopId: authResult.shop_id };
         }
 
-        const server = new McpServer(partner ? { ...serverInfo, name: 'kash-partner-application' } : serverInfo, { maxToolInputElements });
-        if (partner) {
-            registerHostedPartnerApplicationTools(server, {
-                issuer, serviceToken, challenge, grant: grant && partnerEnvironment ? { ...grant, environment: partnerEnvironment } : undefined,
+        const profile = partner ? 'partner' : 'merchantOAuth';
+        function registry(authorization?: KashOAuthGrant): McpServer {
+            const server = new McpServer(partner ? { ...serverInfo, name: 'kash-partner-application' } : serverInfo, {
+                maxToolInputElements: toolElementLimit(messages, partner),
+                instructions: guideInstructions(profile),
             });
-        } else {
-            registerMerchantTools(server, grant, challenge);
+            if (partner) {
+                registerHostedPartnerApplicationTools(server, {
+                    issuer, serviceToken, challenge,
+                    grant: authorization && partnerEnvironment ? { ...authorization, environment: partnerEnvironment } : undefined,
+                });
+            } else {
+                registerMerchantTools(server, authorization, challenge);
+            }
+            return server;
         }
+
+        const list: ListTools = cursor => {
+            const version = modern ? req.body?.params?._meta?.[PROTOCOL_VERSION_META_KEY] : req.get('MCP-Protocol-Version');
+            return discovery.list(profile, modern, version, cursor, async () => {
+                // A short-lived client only needs the validated catalogue. listTools()
+                // would also compile output validators that disappear on client.close().
+                const result = await callRegistry(registry(), client =>
+                    client.request({ method: 'tools/list', params: { cursor } }, ListToolsResultSchema));
+                return { ...result, tools: result.tools.map(withSecuritySchemes) };
+            });
+        };
         if (modern) {
-            await serveModernMcp(server, req, res);
+            await serveModernMcp(() => registry(grant), list, req, res, profile);
             return;
         }
+        if (isJSONRPCRequest(req.body) && req.body.method === 'tools/list') {
+            await serveLegacyDiscovery(req, res, list);
+            return;
+        }
+        // Keep the full per-request registry for ordinary calls and mixed JSON-RPC batches.
+        const server = registry(grant);
+        registerGuide(server, profile);
         const listRequestIds = new Set<RequestId>();
         for (const message of messages) {
             if (isJSONRPCRequest(message) && message.method === 'tools/list') listRequestIds.add(message.id);
@@ -276,7 +373,7 @@ export function mountKashOAuthMcp(app: Express): void {
         const securitySchemes = [{ type: 'oauth2', scopes: [kashProductScope] }];
         server.registerTool('data_list_products', {
             title: 'List Kash products',
-            description: 'List products, selling prices and, when available, barcodes, stock and buying prices. Use nextCursor to request the next page or plu_get for an exact barcode or ID.',
+            description: 'List products, prices, barcodes, departments, stock, effective thresholds and their source. Buying prices depend on shop settings. Use nextCursor for the next page, product_list for departmentID and atOrBelowThreshold filters or plu_get for one product.',
             inputSchema: {
                 limit: z.number().int().min(1).max(50).optional(),
                 cursor: z.string().regex(/^[1-9][0-9]{0,18}$/).optional(),
@@ -313,6 +410,9 @@ export function mountKashOAuthMcp(app: Express): void {
                         const items = page.data.map((item) => ({
                             id: String(item.id), title: item.name || item.short_name, price: item.price,
                             barcode: item.barcode, stock: item.stock_quantity, buyingPrice: item.buying_price,
+                            deptID: item.department_id?.toString(), deptName: item.department_name,
+                            stockAlert: item.stock_threshold_override, stockThreshold: item.stock_threshold,
+                            stockThresholdSource: item.stock_threshold_source,
                         }));
                         const data = { items, nextCursor: page.pagination.next_cursor === null ? null : items.at(-1)?.id ?? null };
                         return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
@@ -340,6 +440,11 @@ export function mountKashOAuthMcp(app: Express): void {
         registerOAuthLoyaltyGiftCardTools(server, { grant, issuer, serviceToken, challenge });
         registerOAuthPartnerReadTools(server, { grant, issuer, serviceToken, challenge });
         registerOAuthStockTools(server, { grant, issuer, serviceToken, challenge });
+        registerOAuthPurchaseTools(server, { grant, issuer, serviceToken, challenge });
+        registerOAuthTimelineTools(server, { grant, issuer, serviceToken, challenge });
+        registerOAuthAgendaTools(server, { grant, issuer, serviceToken, challenge });
+        registerOAuthMerchantReads(server, { grant, issuer, serviceToken, challenge });
+        registerOAuthMerchantWrites(server, { grant, issuer, serviceToken, challenge });
     }
 
     const parseMcpJson = express.json({ limit: mcpRequestBodyLimit });

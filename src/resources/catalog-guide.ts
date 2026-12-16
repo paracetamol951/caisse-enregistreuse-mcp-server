@@ -1,6 +1,8 @@
 export const KASH_CATALOG_GUIDE = `
 # KASH — Catalog Guide
 
+Read kash://guide/start first. This reference combines base and managed STDIO tools. Check tools/list and the selected shop’s grants for availability.
+
 ## Structure Hierarchy
 
 Department Group → Department → Product (PLU)
@@ -51,13 +53,25 @@ Department Group → Department → Product (PLU)
 
 ### Stock Management
 - stock: current inventory quantity
-- stockAlert: threshold that triggers a low-stock alert
+- In data_list_products JSON, deptID and deptName identify the department. stockThreshold is the effective threshold. stockThresholdSource is product, default or null for untracked stock. stockAlert is the product override, otherwise null.
+- In the separate plu_get lookup, the raw stockAlert value zero means the shop default.
 - consumptionDate: expiry or best-before date (ISO format recommended)
 - Stock debit timing depends on shop settings. A stock of -1 means the product is untracked.
-- Use plu_get with the exact barcode as text or a product ID. Resolve ambiguous barcodes before receiving a delivery.
+- Use plu_get with a product ID, an exact barcode or an internalReference. Keep codes as text. Resolve ambiguous codes before receiving a delivery.
+- Use product_list to search by supplier, departmentID, stockStatus or expiry dates. Request buying_price only when needed and authorized.
+- To include stockouts and equality, use atOrBelowThreshold=true with product_list or inventory_balances. Only tracked products qualify. Adding stockStatus=low restricts results to positive quantities strictly below the threshold.
+- Read inventory_balances for current stock. Keep expected_quantity separate. Use includeExpected=true to request outstanding purchase quantities.
 - When available, stock_receive adds a direct delivery to Purchases. Reuse the same idempotencyKey and arguments on retry.
+- On a direct article receipt, unitBuyingPriceHT is the pre-tax price per stock unit, even for packs. Use a decimal string and purchase_costs.write. Only set updateProductBuyingPrice=true with explicit approval, purchase_costs.read and catalog.read. A material uses purchaseCost for its entire line.
+- For an existing supplier order, check purchase_capabilities, then read the order with purchase_order_get. Match the article to its order line ID and review purchase_order_receipt_preview. Call purchase_order_receive once after validation. Never also use stock_receive for that delivery.
+- Check supplier receipts with stock_receipt_list and stock_receipt_get. Ask for explicit confirmation before correcting a receipt, cancelling an order or abandoning outstanding quantities.
+- A receipt correction or cancellation does not restore an earlier product buying price.
+- Use purchase_direct_receive for a delivery without an order that includes raw materials or non-stock lines. For a material order, read purchase_material_get and material_reorder_suggest first. Never record the same delivery twice. An expense outside stock uses purchase_expense_create.
+- For production, check the recipe and its version or supply actual input and output quantities. Review production_batch_preview before production_batch_create. Corrections use complete final quantities.
+- purchase_order_mark_sent records a prior external send. Use purchase_order_dispatch_preview to show the actual destination, document, channel and charges. Obtain explicit approval before purchase_order_dispatch. For overdue orders, use purchase_reminder_preview and send only approved supplier groups with purchase_reminder_send. Never resend pending or unknown transmissions. Look them up with purchase_dispatch_get.
+- supplier_import_preview reviews CSV changes without applying them. Bulk application and exports require a managed API key outside MCP.
 - The stock field in plu_edit replaces the current total and can overwrite an intervening sale.
-- Monitor free plan limit: max 500 products total.
+- Check applicable shop limits before creating products.
 
 ### Accounting
 - activityCode: accounting activity code for export to accounting software
@@ -105,7 +119,7 @@ Departments group products and carry default settings inherited by their product
 ## Agent Rules — Catalog
 
 MUST:
-1. Always check data_list_products before creating a new product to avoid duplicates.
+1. Check product_list when available or data_list_products before creating a product to avoid duplicates.
 2. Always check data_list_departments before creating a new department.
 3. Assign a deptID to every product.
 4. Use data_list_vats to resolve VAT IDs — never hardcode VAT values.

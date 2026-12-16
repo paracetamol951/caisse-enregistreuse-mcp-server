@@ -1,4 +1,5 @@
 import { partnerApplicationMode } from './support/partnerApplicationMode.js';
+import { guideInstructions, registerGuide } from './resources/guide.js';
 
 async function main() {
     if (!partnerApplicationMode()) {
@@ -12,7 +13,10 @@ async function main() {
         import('@modelcontextprotocol/sdk/server/stdio.js'),
         import('./tools/partnerApplications.js'),
     ]);
-    const server = new McpServer({ name: 'kash-partner-application', version: '1.0.0' });
+    const server = new McpServer({ name: 'kash-partner-application', version: '1.0.0' }, {
+        instructions: guideInstructions('partner'),
+    });
+    registerGuide(server, 'partner');
     registerPartnerApplicationTools(server);
     await server.connect(new StdioServerTransport());
 }

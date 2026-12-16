@@ -67,7 +67,8 @@ export function clearSessionAuth(): void {
 
 export function resolveAuth(
     _input?: unknown,
-    ctx?: Ctx
+    ctx?: Ctx,
+    preferredKey?: string
 ): { shopId: string; apiKey: string } {
     const oauth = getKashOAuthWorker();
     if (oauth) return { shopId: oauth.shopId, apiKey: '' };
@@ -81,6 +82,7 @@ export function resolveAuth(
         '';
 
     const apiKey =
+        preferredKey ??
         sessionAuth?.APIKEY ??
         process.env.APIKEY ??
         process.env.MCP_APIKEY ??

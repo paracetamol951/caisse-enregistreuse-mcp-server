@@ -14,29 +14,35 @@ export const partnerIdempotencyKey = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/
 
 type PartnerRequest = {
     path: string;
-    method?: 'DELETE';
+    method?: 'DELETE' | 'PUT' | 'PATCH' | 'POST';
     body?: Record<string, unknown>;
+    maxBodyBytes?: number;
     page?: { limit?: number; cursor?: string };
     query?: Record<string, string | number | undefined>;
     idempotencyKey?: string;
+    ifMatch?: string;
     captureReplay?: boolean;
-    errorMessages?: Readonly<Record<string, string>>;
+    errorMessages?: Readonly<Record<string, string | ((error: unknown, status: number) => string)>>;
+    projection?: z.ZodObject | ((shopId: string, oauthScopes?: ReadonlySet<string>) => z.ZodObject);
+    pdf?: (response: Response) => Promise<CallToolResult>;
 };
 type ErrorResult = CallToolResult & { isError: true };
 export type PartnerConnection = {
     base: string;
     shopId: string;
+    oauthScopes?: ReadonlySet<string>;
     headers: Record<string, string>;
     onUnauthorized?: () => ErrorResult;
     onFailure?: (status: number, code: unknown) => ErrorResult;
     isError?: never;
 };
-type ResolveConnection = () => PartnerConnection | ErrorResult | Promise<PartnerConnection | ErrorResult>;
+type ResolveConnection = (args: unknown) => PartnerConnection | ErrorResult | Promise<PartnerConnection | ErrorResult>;
 export type PartnerOAuthOptions = {
     grant?: KashOAuthGrant;
     issuer: string;
     serviceToken: string;
     challenge(scopes: string[], error?: string): string;
+    operationScopes?: (name: string, args: unknown) => readonly string[];
 };
 type PartnerTool = {
     name: string;
@@ -44,6 +50,13 @@ type PartnerTool = {
     register(server: McpServer, resolve: ResolveConnection, oauth: boolean, unavailable: string): void;
 };
 const serviceUnavailable = 'The Kash partner service is temporarily unavailable.';
+
+// Keep existing grants usable. The narrower permissions never authorize settings tools.
+const legacyScope = new Map([['timeline.read', 'settings.read'], ['timeline.write', 'settings.write']]);
+export function hasPartnerScope(granted: ReadonlySet<string>, required: string): boolean {
+    const legacy = legacyScope.get(required);
+    return granted.has(required) || (legacy !== undefined && granted.has(legacy));
+}
 
 function toolError(message: string, challenge?: string): ErrorResult {
     return {
@@ -81,14 +94,20 @@ async function callPartner(
         if (request.page?.limit !== undefined) url.searchParams.set('limit', String(request.page.limit));
         if (request.page?.cursor !== undefined) url.searchParams.set('cursor', request.page.cursor);
         const headers = {
-            ...connection.headers, Accept: 'application/json',
+            ...connection.headers, Accept: request.pdf ? 'application/pdf, application/json' : 'application/json',
+            ...(request.pdf ? { 'Accept-Encoding': 'identity' } : {}),
             ...(request.body ? { 'Content-Type': 'application/json' } : {}),
             ...(request.idempotencyKey ? { 'Idempotency-Key': request.idempotencyKey } : {}),
+            ...(request.ifMatch ? { 'If-Match': '"' + request.ifMatch + '"' } : {}),
         };
+        const body = request.body ? JSON.stringify(request.body) : undefined;
+        if (body && request.maxBodyBytes && Buffer.byteLength(body, 'utf8') > request.maxBodyBytes) {
+            return toolError('The request exceeds ' + request.maxBodyBytes + ' bytes. Nothing was sent. Review the lines and optional fields.');
+        }
         const response = await fetch(url, {
             method: request.method ?? (request.body ? 'POST' : 'GET'),
             headers,
-            body: request.body ? JSON.stringify(request.body) : undefined,
+            body,
             redirect: 'error',
             signal: AbortSignal.timeout(15000),
         });
@@ -100,10 +119,12 @@ async function callPartner(
             return connection.onUnauthorized?.() ?? toolError('The Kash partner credential was rejected.');
         }
         if (!response.ok) {
-            const code = (await response.json().catch(() => null))?.error?.code;
+            const error = (await response.json().catch(() => null))?.error;
+            const code = error?.code;
             if (request.errorMessages && typeof code === 'string' && Object.hasOwn(request.errorMessages, code)) {
                 // SDK clients also validate structuredContent on failures against the success schema.
-                return toolError('[' + code + '] ' + request.errorMessages[code]);
+                const message = request.errorMessages[code];
+                return toolError('[' + code + '] ' + (typeof message === 'string' ? message : message(error, response.status)));
             }
             if (response.status === 409 && request.idempotencyKey) {
                 return toolError('Kash found a conflicting operation or resource state. Retry the original request with the same key and arguments.');
@@ -119,8 +140,11 @@ async function callPartner(
             return toolError(errorMessages[response.status] ?? unavailable);
         }
 
+        if (request.pdf) return await request.pdf(response);
         const payload = await response.json();
-        const data: Record<string, unknown> = output.parse(request.captureReplay
+        const projection = typeof request.projection === 'function'
+            ? request.projection(connection.shopId, connection.oauthScopes) : request.projection;
+        const data: Record<string, unknown> = (projection ?? output).parse(request.captureReplay
             ? { ...payload, replayed: response.headers.get('Idempotency-Replayed') === 'true' }
             : payload);
         return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
@@ -137,14 +161,20 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
     input: I,
     output: O,
     request: (input: z.infer<z.ZodObject<I>>) => PartnerRequest | { error: string },
-    { mutation = false, strict = false, destructive }: {
+    { mutation = false, strict = false, destructive, idempotent = true, openWorld = false, scopeAlternatives }: {
         mutation?: boolean;
+        openWorld?: boolean;
         strict?: boolean;
         destructive?: boolean;
+        idempotent?: boolean;
+        scopeAlternatives?: readonly (readonly string[])[];
     } = {},
 ) {
     const inputSchema = strict ? z.object(input).strict() : z.object(input);
     const outputSchema = z.object(output);
+    const securitySchemes = (scopeAlternatives ?? [scopes]).map(required => ({ type: 'oauth2' as const, scopes: [...required] }));
+    const legacy = scopes.length === 1 ? legacyScope.get(scopes[0]) : undefined;
+    if (legacy) securitySchemes.push({ type: 'oauth2', scopes: [legacy] });
     return {
         name,
         scopes,
@@ -155,11 +185,11 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
                 inputSchema: input as z.ZodRawShape,
                 outputSchema: output,
                 annotations: {
-                    readOnlyHint: !mutation, destructiveHint: destructive ?? mutation, idempotentHint: true, openWorldHint: false,
+                    readOnlyHint: !mutation, destructiveHint: destructive ?? mutation, idempotentHint: idempotent, openWorldHint: openWorld,
                 },
-                ...(oauth ? { _meta: { securitySchemes: [{ type: 'oauth2', scopes: [...scopes] }] } } : {}),
+                ...(oauth ? { _meta: { securitySchemes } } : {}),
             }, async (args) => {
-                const connection = await resolve();
+                const connection = await resolve(args);
                 if (connection.isError) return connection;
                 const plan = request(args as z.infer<typeof inputSchema>);
                 if ('error' in plan) return toolError(plan.error);
@@ -178,16 +208,17 @@ export function registerOAuthPartnerTools(
 ): void {
     const { grant, issuer, serviceToken, challenge } = options;
     for (const tool of tools) {
-        const scopes = [...tool.scopes];
-        const reconnect = () => toolError('Reconnect your Kash account to use this tool.', challenge(scopes, 'invalid_token'));
-        tool.register(server, () => {
+        tool.register(server, (args) => {
+            const scopes = [...new Set([...tool.scopes, ...(options.operationScopes?.(tool.name, args) ?? [])])];
+            const reconnect = () => toolError('Reconnect your Kash account to use this tool.', challenge(scopes, 'invalid_token'));
             if (!grant?.shopId) return reconnect();
-            if (scopes.some((scope) => !grant.scopes.has(scope))) {
+            if (scopes.some((scope) => !hasPartnerScope(grant.scopes, scope))) {
                 return toolError('Authorize access to this Kash tool.', challenge(scopes, 'insufficient_scope'));
             }
             return {
                 base: issuer,
                 shopId: grant.shopId,
+                oauthScopes: grant.scopes,
                 headers: { Authorization: 'Bearer ' + serviceToken, 'X-Kash-Mcp-Token-Ref': grant.tokenRef },
                 onUnauthorized: reconnect,
             };

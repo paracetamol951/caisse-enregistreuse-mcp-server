@@ -10,11 +10,16 @@ import { registerDataTools, registerDeliveryMethodsTool } from '../tools/data.js
 import { registerPaymentModeTools } from '../tools/payment_modes.js';
 import { oauthSaleCreatePayment, oauthSalesItem, registerSalesTools, saleAddsInlineClient, saleIdempotencyKey } from '../tools/sales.js';
 import { registerVatTools } from '../tools/vats.js';
-import { cartQuoteScope, cartQuoteToolName } from '../tools/cartQuote.js';
+import { cartQuoteScopes, cartQuoteToolName } from '../tools/cartQuote.js';
 import { discountVoucherToolScopes } from '../tools/discountVouchers.js';
 import { loyaltyGiftCardToolScopes } from '../tools/loyaltyGiftCards.js';
 import { accountingTransmissionsScope, invoiceDocumentsScope, invoiceDocumentsToolName, salesSummaryScope, salesSummaryToolName } from '../tools/partnerReads.js';
 import { stockToolScopes } from '../tools/stock.js';
+import { purchaseScopes, purchaseToolScopes } from '../tools/purchases.js';
+import { timelineScopes, timelineToolScopes } from '../tools/timeline.js';
+import { agendaScopes, agendaToolScopes } from '../tools/agenda.js';
+import { merchantReadScopes, paymentsReadScope } from '../tools/merchantReads.js';
+import { merchantWriteScopes } from '../tools/merchantWrites.js';
 import { mailboxScopes, mailboxTools, registerKashMailboxTools } from './kashOAuthMailboxTools.js';
 import { withKashOAuthWorker, type WorkerMethod } from './kashOAuthWorker.js';
 import { callPartnerRead, KashReadError, partnerReadPlan } from './partnerReadTransport.js';
@@ -23,8 +28,11 @@ import { saleWorkerResponse, saleWriteError } from './http.js';
 export const kashOAuthScopes = [
     'catalog.read', 'catalog.write', 'customers.read', 'customers.write',
     'sales.read', 'sales.write', 'reports.read', 'settings.read', 'settings.write',
-    invoiceDocumentsScope, accountingTransmissionsScope,
+    invoiceDocumentsScope, 'invoices.send', accountingTransmissionsScope, paymentsReadScope,
     ...mailboxScopes,
+    ...purchaseScopes,
+    ...timelineScopes,
+    ...agendaScopes,
 ] as const;
 
 type Scope = typeof kashOAuthScopes[number];
@@ -99,9 +107,19 @@ export const kashProductScope = 'catalog.read';
 
 export function kashOAuthToolScopes(name: string, args?: unknown): Scope[] {
     if (name === 'data_list_products') return [kashProductScope];
-    const stockScopes = stockToolScopes(name);
+    const stockScopes = stockToolScopes(name, args);
     if (stockScopes.length) return stockScopes;
-    if (name === cartQuoteToolName) return [cartQuoteScope];
+    const purchasing = purchaseToolScopes(name, args);
+    if (purchasing.length) return purchasing;
+    const timeline = timelineToolScopes(name);
+    if (timeline.length) return timeline;
+    const agenda = agendaToolScopes(name, args);
+    if (agenda.length) return agenda;
+    const merchantReads = merchantReadScopes(name, args);
+    if (merchantReads.length) return merchantReads;
+    const merchantWrites = merchantWriteScopes(name, args);
+    if (merchantWrites.length) return merchantWrites;
+    if (name === cartQuoteToolName) return cartQuoteScopes(args);
     const discountVoucherScopes = discountVoucherToolScopes(name);
     if (discountVoucherScopes.length) return discountVoucherScopes;
     const loyaltyGiftScopes = loyaltyGiftCardToolScopes(name);
