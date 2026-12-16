@@ -44,14 +44,21 @@ Follow these steps:
                 role: 'user',
                 content: {
                     type: 'text',
-                    text: `Please record a new sale for: "${items_description}"${payment_method ? ` � payment: ${payment_method}` : ' (unpaid quote)'}.
+                    text: `Please record a new sale for: "${items_description}"${payment_method ? ` with payment method ${payment_method}` : ' (unpaid quote)'}.
 
 Steps:
-1. Call data_list_products to find matching products by name.
-2. Call data_list_departments if no exact product match � use a department item instead.
+1. Use shop_get_capabilities if available and confirm the shop. Search with product_list or data_list_products.
+2. For catalog items with order_create_json available, call calculate_cart. Confirm the items, customer, type and gross total. Save the arguments with external_id and a new idempotency_key, then call order_create_json with confirm set to true and expected_total equal to totals.gross.
+3. If the user specifies an advance that keeps a quote open, read order_get with include ["lines"]. Confirm the amount already received, the open register and an advance method of type 80 through 83. Use order_advance_record with the snapshot_version as expected_version, confirm set to true, a distinct external_id and a new idempotency_key. Skip the ordinary payment step.
+4. For an ordinary payment already received, call order_payment_preview. Show the register, amounts and balance. After confirmation call order_payment_record with that split, the preview version as expected_version, confirm set to true, a distinct external_id and a new idempotency_key.
+5. Report the order ID and balance. After an uncertain result, retry only the same tool and arguments. Stop here if you used this workflow.
+
+For a sale that requires the original order_create tool, use these steps instead.
+1. Identify catalog items and quantities.
+2. If a product cannot be matched, check data_list_departments. Confirm the substitute, price and handoff method before proceeding.
 3. ${payment_method ? `Call data_list_payments_modes to find the ID for "${payment_method}".` : 'Leave payment unset to save as an unpaid quote.'}
 4. Build the items array with the correct type ('catalog', 'dept', or 'free') and IDs.
-5. Save a client-generated idempotencyKey (for example a UUID) and the full arguments before calling order_create. For a confirmed partial payment, include the positive amount collected as paymentAmount.
+5. Confirm the full sale and any amount already collected. Save a client-generated idempotencyKey (for example a UUID) and the full arguments before calling order_create. For a confirmed partial payment, include the positive amount collected as paymentAmount.
 6. After a timeout or unknown result, retry with the same key and arguments. If the result is unresolved, check the order and its payments before starting another operation.
 7. On success, confirm the sale and show the returned order ID. For a later payment, use order_edit on this ID with a distinct key.`,
                 },
@@ -63,7 +70,7 @@ Steps:
         'daily-report',
         {
             title: 'Get daily sales report',
-            description: 'Retrieve and summarise the sales report for a given date, defaulting to yesterday.',
+            description: 'Retrieve and summarise the sales report for a given date or yesterday.',
             argsSchema: {
                 date: z.string().optional().describe('Date in YYYY-MM-DD format. Leave empty for yesterday\'s report.'),
             },
@@ -109,10 +116,10 @@ Steps:
                     text: `Please add a new product called "${product_name}"${price ? ` priced at ${price}` : ''} to the catalog.
 
 Steps:
-1. Call data_list_departments to list available departments � ask me which one to assign this product to.
-2. Call data_list_vats to list VAT rates � ask me which one applies (or use the department default).
+1. Check existing products first. Call data_list_departments and ask me which department to use.
+2. Call data_list_vats and verify which rate applies, including any department default.
 3. Optionally call data_list_variations if this product has variants (size, colour, etc.).
-4. Call plu_add with title="${product_name}"${price ? `, price=${price}` : ''}, the chosen deptID, vatID, and any variationIDs.
+4. Confirm the price, department and VAT with me before calling plu_add with title="${product_name}"${price ? `, price=${price}` : ''}, the chosen deptID, vatID, and any variationIDs.
 5. Confirm the product was created and show its new ID.`,
                 },
             }],

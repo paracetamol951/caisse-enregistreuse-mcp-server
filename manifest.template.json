@@ -1,7 +1,7 @@
 {
   "name": "Kash.click MCP Server",
   "version": "1.3.1",
-  "description": "Exposes Kash.click API as MCP tools, enabling programmatic access to authentication, shop account management, sales creation, and electronic invoicing for shops. Kash is NF525-certified — the official POS compliance standard — and generates Factur-X (EN 16931) compliant electronic invoices automatically, making it fully ready for B2B e-invoicing.",
+  "description": "Legacy integration template. Its API key settings and partial tool list apply only to historical clients. For current hosted connections use Kash OAuth discovery, tools/list and the kash://guide/start resource.",
   "endpoints": [
     {
       "type": "http",
@@ -149,7 +149,71 @@
     },
     {
       "name": "data_list_delivery_men",
-      "description": "List all delivery methods available for the shop, such as in-store pickup, home delivery, or courier services."
+      "description": "List the shop’s couriers as text fields. Use courier_list for numeric IDs and data_list_delivery_methods for handoff methods in OAuth."
+    },
+    {
+      "name": "preparation_station_list",
+      "description": "Read preparation stations and their validation, step and completion settings."
+    },
+    {
+      "name": "preparation_order_list",
+      "description": "Read active tickets and line status by station, step and shop-local time window."
+    },
+    {
+      "name": "order_line_preparation_update",
+      "description": "Mark a single line prepared after confirming the ticket version and stock effects."
+    },
+    {
+      "name": "courier_list",
+      "description": "Read courier IDs, names and shop membership statuses."
+    },
+    {
+      "name": "delivery_list",
+      "description": "Find deliveries by status, time window, method, courier, zone and pickup point."
+    },
+    {
+      "name": "order_fulfillment_get",
+      "description": "Inspect the handoff method, slot, fee, total and version for one order. Address access requires additional authorization."
+    },
+    {
+      "name": "order_fulfillment_update",
+      "description": "Schedule an eligible order after approval of the new method, time, fee and gross total."
+    },
+    {
+      "name": "delivery_transition",
+      "description": "Claim, release or complete a delivery for a courier. Payment is handled separately."
+    },
+    {
+      "name": "webshop_status_get",
+      "description": "Check whether the online shop accepts orders, its methods and reasons for closure."
+    },
+    {
+      "name": "webshop_opening_hours_get",
+      "description": "Read webshop hours, shop time zone and advance ordering limits."
+    },
+    {
+      "name": "fulfillment_availability",
+      "description": "Find possible handoff times for a catalog cart without reserving stock or a slot."
+    },
+    {
+      "name": "delivery_quote",
+      "description": "Estimate a delivery fee and eligibility by zone or coordinates and scheduled time."
+    },
+    {
+      "name": "calculate_cart",
+      "description": "Quote catalog items with variants, packs, menus, customer, register and zone. The total includes applicable fees."
+    },
+    {
+      "name": "shipment_list",
+      "description": "List shipping orders by status and packing progress, without addresses."
+    },
+    {
+      "name": "order_shipment_get",
+      "description": "Check line quantities, parcels, weight and the current shipment version. Address access requires additional authorization."
+    },
+    {
+      "name": "order_shipment_update",
+      "description": "Replace the complete parcel composition after approval. Dispatch and notifications remain separate."
     },
     {
       "name": "data_list_payments_modes",
@@ -161,7 +225,7 @@
     },
     {
       "name": "data_list_delivery_zones",
-      "description": "Return all configured delivery zones, including area names, postal codes, and applicable delivery fees or restrictions."
+      "description": "List configured delivery zones. Use delivery_quote for a fee and minimum at a specific time."
     },
     {
       "name": "data_list_relay_points",

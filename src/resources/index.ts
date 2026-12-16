@@ -9,7 +9,7 @@ export function registerResources(server: McpServer | any) {
         'kash://spec',
         {
             mimeType: 'text/plain',
-            description: 'Kash agent specification: payment values, delivery methods, VAT logic, order states, and agent behavior rules.',
+            description: 'Kash agent guidelines for appointments, payments, delivery methods, VAT and order states.',
         },
         async () => ({
             contents: [{

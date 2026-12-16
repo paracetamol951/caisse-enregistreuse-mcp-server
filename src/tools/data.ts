@@ -4,6 +4,7 @@ import { get } from '../support/http.js';
 import { t } from '../i18n/index.js';
 import { type Ctx, resolveAuth } from '../context.js';
 import { getKashOAuthWorker } from '../support/kashOAuthWorker.js';
+import { optionalDeliveryMethod } from '../schemas.js';
 
 /** Util pour typer un handler depuis un "shape" */
 type InferFromShape<S extends Record<string, ZodTypeAny>> = z.infer<z.ZodObject<S>>;
@@ -21,10 +22,7 @@ const getOrdersShape = {
     validatedOrders: z.boolean().describe('true to fetch validated orders, false for pending/quotes'),
     from_date_ISO8601: z.string().datetime({ offset: true }).describe('Start of date range in ISO 8601 with Z or a UTC offset (e.g. 2024-01-01T00:00:00+01:00)'),
     to_date_ISO8601: z.string().datetime({ offset: true }).describe('End of date range in ISO 8601 with Z or a UTC offset (e.g. 2024-01-31T23:59:59+01:00)'),
-    filterDeliveryMethod: z.union([
-        z.number().int().min(0).max(6),
-        z.enum(['0', '1', '2', '3', '4', '5', '6'])
-    ]).transform((v) => Number(v)).optional().describe('Filter by delivery method: 0=takeaway, 1=delivery, 2=on-site, 3=drive, 4=counter sale, 5=pickup point, 6=shipping'),
+    filterDeliveryMethod: optionalDeliveryMethod,
 } satisfies Record<string, ZodTypeAny>;
 
 type CommonArgs = InferFromShape<typeof CommonShape>;
@@ -90,12 +88,23 @@ function registerSimple(
         },
         async ({ format }: CommonArgs, ctx: Ctx) => {
             try {
-                const { shopId, apiKey } = resolveAuth(undefined, ctx);
-                const data = await get(path, { idboutique: shopId, key: apiKey, format });
+                // The old courier export is OAuth-only. Never put a managed key in its URL.
+                const couriers = toolName === 'data_list_delivery_men' && !getKashOAuthWorker();
+                const { shopId, apiKey } = resolveAuth(undefined, ctx, couriers ? process.env.KASH_PARTNER_API_KEY || undefined : undefined);
+                if (couriers && (format !== 'json' || !/^kash_[a-f0-9]{64}$/.test(apiKey))) {
+                    return { isError: true, content: [{ type: 'text', text: 'Use JSON and a managed key with settings.read to list couriers over STDIO.' }] };
+                }
+                const data = await get(path, {
+                    idboutique: shopId, key: apiKey, format,
+                    ...(toolName === 'data_list_products' && format === 'json' ? { includeStockDetails: 1 } : {}),
+                });
 
                 return structData(data);
             } catch (e) {
                 if (getKashOAuthWorker()) throw e;
+                if (toolName === 'data_list_delivery_men') return {
+                    isError: true, content: [{ type: 'text', text: 'Check the shop, managed key and settings.read permission to list couriers.' }],
+                };
                 process.stderr.write(`[caisse][tool:${toolName}][error]\n`);
                 process.stderr.write(`[caisse][tool:${toolName}][error] ${(e as Error).message}\n`);
                 // renvoyer un message "propre" plutôt que laisser l’exception devenir un 424

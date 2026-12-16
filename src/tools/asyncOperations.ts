@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -6,15 +7,24 @@ import type { KashOAuthGrant } from '../support/kashOAuthTools.js';
 
 export const asyncOperationToolNames = {
     exportSales: 'export_sales_async',
+    exportData: 'export_data_async',
+    prepareCustomers: 'prepare_customer_import',
+    confirmCustomers: 'confirm_customer_import',
     prepareImport: 'prepare_catalog_import',
     confirmImport: 'confirm_catalog_import',
     status: 'get_async_operation',
     result: 'get_async_operation_result',
 } as const;
 
-type OperationScope = 'reports.read' | 'catalog.read' | 'catalog.write';
+const exportScopes = {
+    sales: ['reports.read'], sales_lines: ['sales.read'], payments: ['sales.read', 'payments.read'],
+    vat: ['reports.read'], purchase_orders: ['purchase_orders.read'], expenses: ['expenses.read'],
+    catalog: ['catalog.read'], customers: ['customers.read'],
+} as const;
+type OperationScope = (typeof exportScopes)[keyof typeof exportScopes][number] | 'catalog.write' | 'customers.write';
+const operationType = z.enum(Object.keys(exportScopes) as (keyof typeof exportScopes)[]);
 const operationKind = z.enum(['export', 'import']);
-const submissionKey = z.string().regex(/^[A-Za-z0-9._~-]{16,128}$/)
+const submissionKey = z.string().regex(/^[A-Za-z0-9._:-]{16,128}$/)
     .describe('Stable key for this submission, such as a UUID. Keep the same key and arguments when retrying.');
 const operationId = z.string().regex(/^[a-f0-9]{32}$/).describe('ID returned when the operation was queued.');
 const previewToken = z.string().regex(/^[a-f0-9]{64}$/).describe('Token from the analyzed preview returned by get_async_operation.');
@@ -27,12 +37,31 @@ const exportInput = z.object({
     cashbox_id: z.number().int().positive().safe().optional().describe('Limit the export to one Kash cashbox.'),
     idempotencyKey: submissionKey,
 }).strict();
+const dataInput = z.object({
+    type: operationType,
+    format: z.enum(['csv', 'jsonl']).optional().describe('CSV by default. JSON Lines keeps original text values.'),
+    parameters: z.object({
+        from: day.optional(), to: day.optional(),
+        cashbox_id: z.number().int().safe().optional(),
+        department_id: z.number().int().nonnegative().safe().optional(),
+        group_id: z.number().int().positive().safe().optional(),
+        supplier_id: z.number().int().positive().safe().optional(),
+        status: z.enum(['all', 'due', 'late', 'paid']).optional(),
+    }).strict().describe('Use {} for catalog or customers, optionally filtering by department_id or group_id. All other types require from inclusive and to exclusive. Use cashbox_id for sales, sales_lines, payments or vat, supplier_id for purchase_orders and status for expenses.'),
+    idempotencyKey: submissionKey,
+    confirm: z.literal(true).describe('Confirm the user requested this export of shop data.'),
+}).strict();
 const prepareInput = z.object({
+    templateVersion: z.union([z.literal(1), z.literal(2)]).optional()
+        .describe('Catalog v2 adds barcode, unit_id and shop_hidden. The traditional five columns remain required.'),
+    columns: z.array(z.string().min(1).max(40)).min(1).max(16).optional()
+        .describe('Column names in exact CSV header order. Checked during analysis.'),
     contentBase64: z.string().min(4).max(MAX_IMPORT_BASE64)
         .regex(/^[A-Za-z0-9+/]+={0,2}$/)
-        .describe('Original Kash catalog CSV bytes encoded as Base64, up to 1 MiB decoded.'),
+        .describe('Original Kash CSV bytes encoded as Base64, up to 1 MiB decoded.'),
     idempotencyKey: submissionKey,
 }).strict();
+const customerInput = prepareInput.extend({ templateVersion: z.literal(1).optional() });
 const confirmInput = z.object({
     operationId,
     previewToken,
@@ -40,23 +69,30 @@ const confirmInput = z.object({
 }).strict();
 const statusFields = {
     operationId,
-    operationKind: operationKind.describe('Use export for a sales export and import for a catalog import.'),
+    operationKind,
+    operationType: operationType.optional().describe('Repeat the submitted type. Defaults to sales for exports and catalog for imports.'),
 };
 const statusInput = z.object(statusFields).strict();
 const resultInput = z.object({
     ...statusFields,
+    part: z.number().int().min(1).max(32).optional().describe('Export only. Retrieve one part from the returned manifest, starting at 1.'),
     after: z.number().int().nonnegative().safe().optional().describe('Import only. Reuse nextAfter from the previous result page.'),
     limit: z.number().int().min(1).max(200).optional().describe('Import only. Number of preview or result lines to fetch.'),
 }).strict();
-const envelope = z.object({ data: z.record(z.unknown()) });
+const envelope = z.object({ data: z.record(z.string(), z.unknown()) });
 const importResult = z.object({
     id: operationId,
-    state: z.enum(['awaiting_confirmation', 'succeeded', 'partial', 'failed']),
+    state: z.enum(['queued', 'running', 'awaiting_confirmation', 'succeeded', 'partial', 'failed']),
     summary: z.unknown(),
-    rows: z.array(z.record(z.unknown())).max(200),
+    rows: z.array(z.record(z.string(), z.unknown())).max(200),
     nextAfter: z.number().int().nonnegative().nullable(),
 });
+const partInfo = z.object({
+    part: z.number().int().positive(), rows: z.number().int().nonnegative(), size: z.number().int().positive(),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+});
 const exportFile = z.object({
+    ...partInfo.partial().shape,
     id: operationId,
     state: z.literal('succeeded'),
     filename: z.string().min(1).max(255),
@@ -65,9 +101,16 @@ const exportFile = z.object({
     sha256: z.string().regex(/^[a-f0-9]{64}$/),
 });
 
+const manifest = exportFile.omit({ contentBase64: true, part: true }).extend({
+    rows: z.number().int().nonnegative(), size: z.number().int().positive(), expiresAt: z.string(),
+    parts: z.array(partInfo).min(2).max(32),
+});
+
 type OperationRequest = {
     path: string;
-    scope: OperationScope;
+    scopes: readonly OperationScope[];
+    expectedType?: string;
+    part?: number;
     body?: Record<string, unknown>;
     idempotencyKey?: string;
     after?: number;
@@ -78,24 +121,29 @@ type OperationRequest = {
 type Send = (request: OperationRequest) => Promise<CallToolResult>;
 
 export function asyncOperationScopes(name: string, args?: unknown): OperationScope[] {
+    const input = typeof args === 'object' && args !== null ? args as Record<string, unknown> : {};
     switch (name) {
-        case asyncOperationToolNames.exportSales:
-            return ['reports.read'];
-        case asyncOperationToolNames.prepareImport:
-            return ['catalog.read'];
+        case asyncOperationToolNames.exportSales: return ['reports.read'];
+        case asyncOperationToolNames.prepareImport: return ['catalog.read'];
         case asyncOperationToolNames.confirmImport:
-            return ['catalog.write'];
+            return input.templateVersion === 2 ? ['catalog.read', 'catalog.write'] : ['catalog.write'];
+        case asyncOperationToolNames.prepareCustomers: return ['customers.read'];
+        case asyncOperationToolNames.confirmCustomers: return ['customers.read', 'customers.write'];
+        case asyncOperationToolNames.exportData:
         case asyncOperationToolNames.status:
         case asyncOperationToolNames.result: {
-            const { operationKind: kind } = typeof args === 'object' && args !== null
-                ? args as { operationKind?: unknown } : {};
-            if (kind === 'export') return ['reports.read'];
-            if (kind === 'import') return ['catalog.read'];
-            return [];
+            const kind = input.operationKind;
+            const type = operationType.safeParse(name === asyncOperationToolNames.exportData
+                ? input.type : input.operationType ?? (kind === 'export' ? 'sales' : kind === 'import' ? 'catalog' : null));
+            return type.success ? [...exportScopes[type.data]] : [];
         }
-        default:
-            return [];
+        default: return [];
     }
+}
+
+function lookup(operationId: string, kind: 'import' | 'export', type?: keyof typeof exportScopes) {
+    const expectedType = type ?? (kind === 'import' ? 'catalog' : 'sales');
+    return { path: '/operations/' + operationId, expectedType, scopes: exportScopes[expectedType] };
 }
 
 function errorResult(text: string, authChallenge?: string): CallToolResult {
@@ -111,23 +159,23 @@ function registerTools(server: McpServer, send: Send, oauth: boolean): void {
         name: string,
         title: string,
         description: string,
-        input: z.ZodObject<Shape, 'strict'>,
+        input: z.ZodObject<Shape, z.core.$strict>,
         handler: (args: z.infer<typeof input>) => Promise<CallToolResult>,
     ): void {
-        const writesCatalog = name === asyncOperationToolNames.confirmImport;
+        const writes = name === asyncOperationToolNames.confirmImport || name === asyncOperationToolNames.confirmCustomers;
         const scopes = asyncOperationScopes(name);
         const tool = server.registerTool(name, {
             title,
             description,
             inputSchema: input.shape as z.ZodRawShape,
             annotations: {
-                readOnlyHint: !writesCatalog,
-                destructiveHint: writesCatalog,
+                readOnlyHint: !writes,
+                destructiveHint: writes,
                 idempotentHint: true,
                 openWorldHint: false,
             },
             ...(oauth ? {
-                _meta: { securitySchemes: (scopes.length ? [scopes] : [['reports.read'], ['catalog.read']])
+                _meta: { securitySchemes: (scopes.length ? [scopes] : Object.values(exportScopes))
                     .map((scope) => ({ type: 'oauth2', scopes: scope })) },
             } : {}),
         }, (args) => handler(args as z.infer<typeof input>));
@@ -139,48 +187,60 @@ function registerTools(server: McpServer, send: Send, oauth: boolean): void {
         'Queue a CSV export of validated sales for the selected shop. Returns an operation ID for status and file retrieval.',
         exportInput, ({ idempotencyKey, ...parameters }) => send({
             path: '/exports',
-            scope: 'reports.read',
+            scopes: ['reports.read'],
             body: { type: 'sales', format: 'csv', parameters },
             idempotencyKey,
         }));
 
+    register(asyncOperationToolNames.exportData, 'Queue a Kash data export',
+        'Export the selected data only on explicit request. Use from/to for up to 366 days (360 for vat). Retrieve the file or manifest with get_async_operation_result.',
+        dataInput, ({ type, format, parameters, idempotencyKey }) => send({
+            path: '/exports', scopes: exportScopes[type], body: { type, format: format ?? 'csv', parameters }, idempotencyKey,
+        }));
+
     register(asyncOperationToolNames.prepareImport, 'Preview a Kash catalog import',
         'Queue analysis of a catalog CSV. Fetch the operation and paginated preview, then ask the user before applying it.',
-        prepareInput, ({ idempotencyKey, contentBase64 }) => send({
-            path: '/imports',
-            scope: 'catalog.read',
-            body: { type: 'catalog', format: 'csv', contentBase64 },
-            idempotencyKey,
+        prepareInput, ({ idempotencyKey, ...csv }) => send({
+            path: '/imports', scopes: ['catalog.read'], body: { type: 'catalog', format: 'csv', ...csv }, idempotencyKey,
+        }));
+
+    register(asyncOperationToolNames.prepareCustomers, 'Preview a Kash customer import',
+        'Preview a UTF-8 CSV using customer fields such as nom, prenom, email, telephone. Include id for updates. Empty cells leave existing values unchanged. Review all rows before asking for approval.',
+        customerInput, ({ idempotencyKey, ...csv }) => send({
+            path: '/imports', scopes: ['customers.read'], body: { type: 'customers', format: 'csv', ...csv }, idempotencyKey,
         }));
 
     register(asyncOperationToolNames.confirmImport, 'Apply a Kash catalog import',
-        'Queue application of a specific analyzed preview to the selected shop. Call only when the user explicitly approves its changes.',
-        confirmInput, ({ operationId, previewToken }) => send({
+        'Queue this exact catalog preview only after the user explicitly approves its changes.',
+        confirmInput.extend({ templateVersion: prepareInput.shape.templateVersion }),
+        ({ operationId, previewToken, templateVersion }) => send({
             path: '/operations/' + operationId + '/confirm',
-            scope: 'catalog.write',
-            body: { previewToken },
+            scopes: asyncOperationScopes(asyncOperationToolNames.confirmImport, { templateVersion }),
+            expectedType: 'catalog', body: { previewToken },
+        }));
+
+    register(asyncOperationToolNames.confirmCustomers, 'Apply a Kash customer import',
+        'Queue this exact customer preview only after the user explicitly approves its changes.',
+        confirmInput, ({ operationId, previewToken }) => send({
+            path: '/operations/' + operationId + '/confirm', scopes: ['customers.read', 'customers.write'],
+            expectedType: 'customers', body: { previewToken },
         }));
 
     register(asyncOperationToolNames.status, 'Get a Kash operation status',
-        'Read the status, summary, and any failure reason. Catalog previews awaiting confirmation also return a preview token.',
-        statusInput, ({ operationId, operationKind }) => send({
-            path: '/operations/' + operationId,
-            scope: operationKind === 'export' ? 'reports.read' : 'catalog.read',
-        }));
+        'Read the status, summary, and any failure reason. Import previews awaiting confirmation also return a preview token.',
+        statusInput, ({ operationId, operationKind, operationType }) => send(lookup(operationId, operationKind, operationType)));
 
     register(asyncOperationToolNames.result, 'Get a Kash operation result',
-        'Retrieve a completed sales CSV as an embedded MCP file, or read the catalog preview or outcome page and its line errors.',
-        resultInput, ({ operationId, operationKind, after, limit }) => {
+        'Retrieve an export as an embedded file or a manifest. For imports, read one page of preview rows or final outcomes.',
+        resultInput, ({ operationId, operationKind, operationType, after, limit, part }) => {
             if (operationKind === 'export' && (after !== undefined || limit !== undefined)) {
-                return Promise.resolve(errorResult('Pagination applies to catalog import results.'));
+                return Promise.resolve(errorResult('Pagination applies to import results.'));
             }
-            return send({
-                path: '/operations/' + operationId + '/result',
-                scope: operationKind === 'export' ? 'reports.read' : 'catalog.read',
-                result: operationKind,
-                after,
-                limit,
-            });
+            if (operationKind === 'import' && part !== undefined) {
+                return Promise.resolve(errorResult('Parts apply to exported files.'));
+            }
+            const request = lookup(operationId, operationKind, operationType);
+            return send({ ...request, path: request.path + '/result', result: operationKind, after, limit, part });
         });
 }
 
@@ -198,6 +258,7 @@ async function requestOperation(
             return errorResult('The Kash partner API requires HTTPS.');
         }
         url.searchParams.set('shop_id', shopId);
+        if (request.part !== undefined) url.searchParams.set('part', String(request.part));
         if (request.after !== undefined) url.searchParams.set('after', String(request.after));
         if (request.limit !== undefined) url.searchParams.set('limit', String(request.limit));
         const response = await fetch(url, {
@@ -205,6 +266,7 @@ async function requestOperation(
             headers: {
                 ...headers,
                 Accept: 'application/json',
+                ...(request.expectedType ? { 'X-Kash-Async-Type': request.expectedType } : {}),
                 ...(request.body ? { 'Content-Type': 'application/json' } : {}),
                 ...(request.idempotencyKey ? { 'Idempotency-Key': request.idempotencyKey } : {}),
             },
@@ -230,9 +292,16 @@ async function requestOperation(
             return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
         }
 
+        if (reply.parts !== undefined && request.part === undefined) {
+            const data = manifest.parse(reply);
+            return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
+        }
         const file = exportFile.parse(reply);
+        if (file.part !== request.part || createHash('sha256').update(Buffer.from(file.contentBase64, 'base64')).digest('hex') !== file.sha256) {
+            return errorResult('The returned export file or part failed its integrity check.');
+        }
         const { contentBase64, ...metadata } = file;
-        const uri = 'kash://partner/operations/' + file.id + '/result';
+        const uri = 'kash://partner/operations/' + file.id + '/result' + (file.part ? '?part=' + file.part : '');
         return {
             content: [
                 { type: 'text', text: JSON.stringify(metadata) },
@@ -256,10 +325,10 @@ export function registerOAuthAsyncOperationTools(
 ): void {
     const { grant, issuer, serviceToken, challenge } = options;
     registerTools(server, async (request) => {
-        const scopes = [request.scope];
+        const scopes = [...request.scopes];
         const reconnect = () => errorResult('Reconnect your Kash account to use this tool.', challenge(scopes, 'invalid_token'));
         if (!grant?.shopId) return reconnect();
-        if (!grant.scopes.has(request.scope)) {
+        if (scopes.some(scope => !grant.scopes.has(scope))) {
             return errorResult('Authorize access to this Kash tool.', challenge(scopes, 'insufficient_scope'));
         }
         return requestOperation(issuer, grant.shopId, {

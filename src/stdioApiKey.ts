@@ -13,6 +13,7 @@ import { setSessionAuth, getSessionAuth } from './context.js';
 import { registerVatTools } from './tools/vats.js';
 import { registerCatalogTools } from './tools/catalog.js';
 import { registerResources } from './resources/index.js';
+import { guideInstructions, registerGuide } from './resources/guide.js';
 import { registerClientTools } from './tools/clients.js';
 import { registerPaymentModeTools } from './tools/payment_modes.js';
 import { registerStdioAsyncOperationTools } from './tools/asyncOperations.js';
@@ -20,8 +21,12 @@ import { cartQuoteToolName, registerStdioCartQuoteTool } from './tools/cartQuote
 import { registerStdioDiscountVoucherTools } from './tools/discountVouchers.js';
 import { registerStdioLoyaltyGiftCardTools } from './tools/loyaltyGiftCards.js';
 import { invoiceDocumentsToolName, registerStdioPartnerReadTools, salesSummaryToolName } from './tools/partnerReads.js';
-import { registerStdioTimelineTools } from './tools/timeline.js';
 import { registerStdioStockTools } from './tools/stock.js';
+import { registerStdioPurchaseTools } from './tools/purchases.js';
+import { registerStdioTimelineTools } from './tools/timeline.js';
+import { registerStdioAgendaTools } from './tools/agenda.js';
+import { registerStdioMerchantReads } from './tools/merchantReads.js';
+import { registerStdioMerchantWrites } from './tools/merchantWrites.js';
 
 // ==== Session globale (STDIO: une seule connexion) ====
 type AuthState = { ok: boolean; SHOPID?: string; APIKEY?: string; scopes?: string[] };
@@ -62,10 +67,11 @@ export async function startApiKeyStdio() {
     } catch { }
 
     // --- Création du serveur MCP ---
+    const profile = /^kash_[a-f0-9]{64}$/.test(process.env.KASH_PARTNER_API_KEY ?? '') ? 'managedStdio' : 'stdio';
     const server = new McpServer({
         name: 'caisse-enregistreuse-api',
         version: '1.2.0',
-    });
+    }, { instructions: guideInstructions(profile) });
     
 
     // --- Wrapper registerTool : forcera inputSchema/outputSchema en ZodRawShape ---
@@ -75,8 +81,12 @@ export async function startApiKeyStdio() {
     registeredToolNames.push(...registerStdioDiscountVoucherTools(server));
     registeredToolNames.push(...registerStdioLoyaltyGiftCardTools(server));
     if (registerStdioPartnerReadTools(server)) registeredToolNames.push(salesSummaryToolName, invoiceDocumentsToolName);
-    registeredToolNames.push(...registerStdioTimelineTools(server));
     registeredToolNames.push(...registerStdioStockTools(server));
+    registeredToolNames.push(...registerStdioPurchaseTools(server));
+    registeredToolNames.push(...registerStdioTimelineTools(server));
+    registeredToolNames.push(...registerStdioAgendaTools(server));
+    registeredToolNames.push(...registerStdioMerchantReads(server));
+    registeredToolNames.push(...registerStdioMerchantWrites(server));
     const _registerTool = (server as any).registerTool.bind(server);
 
     (server as any).registerTool = function (
@@ -115,6 +125,7 @@ export async function startApiKeyStdio() {
 
         registerPrompts(server);    // in stdio.ts
 
+        registerGuide(server, profile);
         registerResources(server);
 
         process.stderr.write(`[caisse][info] Tools enregistrés : ${JSON.stringify(registeredToolNames)}\n`);

@@ -7,5 +7,6 @@ docker-compose.yml
 coverage
 dist
 build-cache
+archive/
 *.local.*
 *.env

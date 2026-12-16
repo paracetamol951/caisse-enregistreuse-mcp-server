@@ -2,12 +2,16 @@
 
 Both tools return the partner API's structured JSON for the selected Kash shop. Each call is read-only.
 
+For VAT by rate, sales by dimension and downloadable PDFs, see [Detailed reports and order documents](detailed-reads.md).
+
+For individual orders, payments, open invoices and customer statements, see [Customer and sales reads](merchant-reads.md). The sales summary includes both date bounds. The individual reads exclude their end date.
+
 | Tool | Required read permission | Partner API |
 | --- | --- | --- |
 | `sales_summary` | `reports.read` | `GET /api/partner/v1/reports/sales-summary` |
 | `list_invoice_documents` | `invoices.read` | `GET /api/partner/v1/invoices/{id}/documents` |
 
-HTTP uses the shop selected during Kash OAuth consent. Grant `accounting_transmissions.read` as well to see transmission history. With STDIO, set `KASH_PARTNER_API_KEY` to a managed partner key with the relevant permissions and set `SHOPID` or `MCP_SHOPID` for the selected shop. Launch `node build/stdio.js` from a built checkout when using only a managed key. The packaged CLI startup also requires the historical `SHOPID` and `APIKEY` settings. The existing `report_get` tool continues to use its historical authentication and formats.
+HTTP uses the shop selected during Kash OAuth consent. Grant `accounting_transmissions.read` as well to see transmission history. For the packaged CLI, set `SHOPID` and a managed `KASH_PARTNER_API_KEY` with the required permissions. Starting `node build/stdio.js` directly also accepts `MCP_SHOPID` as the shop ID. Keep `APIKEY` configured separately if you use authenticated base tools such as `report_get`. See the [connection guide](../README.md#choose-a-connection).
 
 ## Sales summary
 
@@ -45,6 +49,8 @@ Relevant fields from the result.
 ```
 
 ## Invoice documents
+
+With both `sales.read` and `invoices.read`, [list order documents and retrieve a PDF](detailed-reads.md#retrieve-a-pdf) using the order ID. The invoice metadata tool below also lists linked credit notes.
 
 Pass `invoice_id` as the positive Kash invoice ID or its decimal string. The result includes identifiers, references and issuance dates for the invoice and its explicitly linked credit notes. Each document entry identifies its format and availability. `factur_x` identifies a PDF with its embedded invoice XML. An available document includes a relative partner API download path. Follow it using a separately authorized partner connection for the same shop. The MCP call only reads metadata. An unavailable document has a null `download_path`.
 

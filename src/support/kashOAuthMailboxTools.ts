@@ -12,7 +12,7 @@ type MailboxTool = {
     worker: string;
     title: string;
     description: string;
-    inputSchema: z.ZodRawShape;
+    inputSchema: Record<string, z.ZodType>;
     response: z.ZodType<Record<string, unknown>>;
     validate?(input: Record<string, unknown>): string | undefined;
     annotations?: ToolAnnotations;

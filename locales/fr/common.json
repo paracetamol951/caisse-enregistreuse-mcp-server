@@ -84,7 +84,7 @@
       "list": {
         "products": {
           "title": "Lister les articles",
-          "description": "Récupère la liste complète des articles (produits) enregistrés dans la boutique. Retourne un tableau d'articles contenant les champs id, titre, prix, rayon, TVA, etc. Le paramètre optionnel 'format' permet de choisir la sortie (json, csv ou html)."
+          "description": "Liste les articles de la boutique. Le JSON fournit aussi le rayon (deptID, deptName), le seuil personnalisé (stockAlert), le seuil effectif (stockThreshold) et son origine (stockThresholdSource) si disponibles. Le paramètre format accepte json, csv ou html."
         },
         "departments": {
           "title": "Lister les rayons",
@@ -104,7 +104,7 @@
         },
         "delivery_men": {
           "title": "Lister les livreurs",
-          "description": "Liste les livreurs externes rattachés à l’établissement connecté."
+          "description": "Liste les livreurs de la boutique avec des champs texte. Utilisez courier_list pour les identifiants numériques. STDIO exige une clé gérée et le format JSON. Les exports CSV et HTML sont disponibles avec OAuth."
         },
         "delivery_methods": {
           "title": "Lister les méthodes de livraison",
@@ -116,7 +116,7 @@
         },
         "delivery_zones": {
           "title": "Lister les zones de livraison",
-          "description": "Retourne toutes les zones de livraison configurées, incluant les noms de zone, codes postaux et éventuels frais de livraison associés."
+          "description": "Liste les zones de livraison configurées. Utilisez delivery_quote pour connaître les frais et le minimum à un horaire donné."
         },
         "relay_points": {
           "title": "Lister les points relais",

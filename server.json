@@ -3,7 +3,7 @@
   "name": "click.kash/kash-catalog",
   "title": "Kash.click",
   "description": "Manage sales, invoices, customers and inventory with a Kash.click account via OAuth.",
-  "version": "1.0.0",
+  "version": "1.4.1",
   "websiteUrl": "https://mcp.kash.click/",
   "repository": {
     "url": "https://github.com/paracetamol951/caisse-enregistreuse-mcp-server",

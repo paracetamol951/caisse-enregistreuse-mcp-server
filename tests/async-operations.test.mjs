@@ -88,6 +88,10 @@ test('HTTP OAuth sends partner operations for the introspected shop and checks i
         if (shop === '87') return Response.json({ error: { code: 'not_found' } }, { status: 404 });
         assert.equal(shop, '42');
         if (path === prefix + '/exports') {
+            if (body.type === 'payments') {
+                assert.deepEqual(body, { type: 'payments', format: 'jsonl', parameters: salesDates });
+                return Response.json({ data: { id: exportId, state: 'queued' } }, { status: 202 });
+            }
             assert.deepEqual(body, { type: 'sales', format: 'csv', parameters: salesDates });
             assert.equal(options.headers['Idempotency-Key'], requestKey);
             const state = submittedExport ? 'succeeded' : 'queued';
@@ -97,8 +101,25 @@ test('HTTP OAuth sends partner operations for the introspected shop and checks i
         if (path === prefix + '/operations/' + exportId) {
             return Response.json({ data: { id: exportId, state: 'succeeded' } });
         }
-        if (path === prefix + '/operations/' + exportId + '/result') return Response.json({ data: file });
+        if (path === prefix + '/operations/' + exportId + '/result') {
+            if (options.headers['X-Kash-Async-Type'] === 'payments') {
+                const part = Number(url.searchParams.get('part'));
+                const metadata = { rows: 1, size: csv.length, sha256: file.sha256 };
+                if (!part) return Response.json({ data: {
+                    ...file, contentBase64: undefined, rows: 2, size: csv.length * 2,
+                    sha256: createHash('sha256').update(csv).update(csv).digest('hex'),
+                    expiresAt: '2026-12-17T00:00:00Z', parts: [1, 2].map(n => ({ ...metadata, part: n })),
+                } });
+                return Response.json({ data: { ...file, ...metadata, part, sha256: part === 2 ? '0'.repeat(64) : file.sha256 } });
+            }
+            return Response.json({ data: file });
+        }
         if (path === prefix + '/imports') {
+            if (body.type === 'customers' || body.templateVersion === 2) {
+                assert.deepEqual(body.columns, body.type === 'customers' ? ['nom', 'email']
+                    : ['name', 'reference', 'price', 'vat_id', 'department_id', 'barcode']);
+                return Response.json({ data: { id: importId, state: 'queued' } }, { status: 202 });
+            }
             assert.equal(body.type, 'catalog');
             assert.equal(body.format, 'csv');
             assert.ok(body.contentBase64.length > 65536);
@@ -122,6 +143,7 @@ test('HTTP OAuth sends partner operations for the introspected shop and checks i
         }
         if (path === prefix + '/operations/' + importId + '/confirm') {
             assert.deepEqual(body, { previewToken });
+            assert.ok(['catalog', 'customers'].includes(options.headers['X-Kash-Async-Type']));
             confirmed = true;
             return Response.json({ data: { id: importId, state: 'queued' } }, { status: 202 });
         }
@@ -184,6 +206,35 @@ test('HTTP OAuth sends partner operations for the introspected shop and checks i
     assert.equal((await call(tools.confirmImport, { ...confirmArgs, apply: false })).result?.isError, true);
     assert.equal((await call(tools.confirmImport, { ...confirmArgs, shop_id: 999 })).result?.isError, true);
     assert.equal(confirmed, false);
+    const newExport = { type: 'payments', format: 'jsonl', parameters: salesDates, idempotencyKey: requestKey, confirm: true };
+    scope += ' sales.read';
+    const paymentDenied = (await call(tools.exportData, newExport)).result;
+    assert.equal(paymentDenied.isError, true);
+    assert.match(paymentDenied._meta['mcp/www_authenticate'][0], /payments.read/);
+    scope += ' payments.read customers.read';
+    assert.equal((await call(tools.exportData, { ...newExport, confirm: false })).result.isError, true);
+    assert.equal((await call(tools.exportData, newExport)).result.structuredContent.id, exportId);
+    const download = { operationId: exportId, operationKind: 'export', operationType: 'payments' };
+    assert.equal((await call(tools.result, download)).result.structuredContent.parts.length, 2);
+    const chunk = (await call(tools.result, { ...download, part: 1 })).result;
+    assert.equal(chunk.structuredContent.part, 1);
+    assert.match(chunk.content[1].resource.uri, /part=1$/);
+    assert.equal((await call(tools.result, { ...download, part: 2 })).result.isError, true);
+    assert.equal((await call(tools.result, { ...download, part: 1, after: 2 })).result.isError, true);
+    const customer = { contentBase64: csv.toString('base64'), columns: ['nom', 'email'], idempotencyKey: requestKey };
+    assert.equal((await call(tools.prepareCustomers, customer)).result.structuredContent.id, importId);
+    const extended = { ...customer, columns: ['name', 'reference', 'price', 'vat_id', 'department_id', 'barcode'], templateVersion: 2 };
+    assert.equal((await call(tools.prepareImport, extended)).result.structuredContent.id, importId);
+    const savedScope = scope;
+    scope = 'catalog.write';
+    const missingRead = (await call(tools.confirmImport, { ...confirmArgs, templateVersion: 2 })).result;
+    assert.equal(missingRead.isError, true);
+    assert.match(missingRead._meta['mcp/www_authenticate'][0], /catalog.read/);
+    scope = savedScope;
+    assert.equal((await call(tools.confirmCustomers, confirmArgs)).result.isError, true);
+    scope += ' customers.write';
+    assert.equal((await call(tools.confirmCustomers, confirmArgs)).result.structuredContent.id, importId);
+    confirmed = false;
     assert.equal((await call(tools.confirmImport, confirmArgs)).result.structuredContent.state, 'queued');
     assert.equal((await call(tools.result, rowsArgs)).result.structuredContent.state, 'partial');
 });

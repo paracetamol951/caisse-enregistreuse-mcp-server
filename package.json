@@ -9,15 +9,15 @@
     "start": "node build/index.js",
     "start:stdio": "node build/stdio.js",
     "start:http": "node build/index.js --http",
-    "start:buyer": "node build/buyer.js",
-    "generate:manifest": "node scripts/generate-manifest.mjs",
-    "test": "npm run build && node --import tsx --test --test-concurrency=3 \"tests/*.test.mjs\"",
+    "test": "npm run build && node --import tsx --test \"tests/*.test.mjs\"",
     "test:oauth": "node --import tsx --test tests/oauth-mcp.test.mjs",
-    "test:buyer": "npm run build && node --test tests/buyer-isolation.test.mjs",
     "test:partner": "npm run build && node --test tests/partner-applications.test.mjs",
     "start:fr": "MCP_LANG=fr node build/index.js",
     "start:en": "MCP_LANG=en node build/index.js",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "start:buyer": "node build/buyer.js",
+    "test:buyer": "npm run build && node --test tests/buyer-isolation.test.mjs",
+    "generate:manifest": "node scripts/generate-manifest.mjs"
   },
   "bin": {
     "caisse-enregistreuse-mcp-server": "./build/cli.js"
@@ -27,10 +27,11 @@
     "static",
     "locales",
     "manifest.template.json",
-    "scripts/generate-manifest.mjs",
-    "doc/async-operations.md",
-    "doc/buyer-mcp.md",
-    "README.md"
+    "doc/*.md",
+    "ChatGPT-MCP.png",
+    "README.md",
+    "SKILL.md",
+    "scripts/generate-manifest.mjs"
   ],
   "engines": {
     "node": ">=24"
@@ -44,7 +45,7 @@
     "ioredis": "^5.3.2",
     "jose": "^6.1.0",
     "undici": "^6.29.1",
-    "zod": "^3.25.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.4.0",
@@ -53,5 +54,8 @@
     "ts-node": "^10.9.2",
     "tsx": "^4.19.1",
     "typescript": "^5.6.3"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.1"
   }
 }

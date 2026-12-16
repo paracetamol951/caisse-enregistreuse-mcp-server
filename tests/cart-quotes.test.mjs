@@ -5,7 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import express from 'express';
 import { mountKashOAuthMcp } from '../src/support/kashOAuthMcp.ts';
-import { registerStdioCartQuoteTool } from '../src/tools/cartQuote.ts';
+import { cartQuoteInputSchema, registerStdioCartQuoteTool } from '../src/tools/cartQuote.ts';
 
 const input = { lines: [{ item_id: 2, quantity: 1.25, variant_ids: [3] }], context: 'takeaway' };
 const amounts = { net: '2.50', vat: '0.50', gross: '3.00' };
@@ -28,6 +28,21 @@ const data = {
     taxes: [{ rate: '20.00', ...amounts }],
 };
 const { context, ...cartWithoutContext } = input;
+const extended = {
+    context: 'delivery', zone_id: 0, customer_id: 25, cashbox_id: 19,
+    lines: [{ item_id: 2, quantity: 1, menu_id: 7 }, { item_id: 2, quantity: 1, pack_id: 7 }],
+};
+const extendedQuote = {
+    ...data, context: 'delivery', totals: { ...data.totals, fees: '1.00' },
+    applied_rules: [{ kind: 'menu', name: 'Lunch' }, { kind: 'pack', name: 'Duo' }, { kind: 'delivery_fee', name: 'Local' }],
+};
+
+test('Embedded carts keep the original catalog line contract', () => {
+    assert.ok(cartQuoteInputSchema.safeParse(input).success);
+    for (const extra of [{ customer_id: 2 }, { zone_id: 0 }, { cashbox_id: 3 }, { lines: extended.lines }]) {
+        assert.ok(!cartQuoteInputSchema.safeParse({ ...input, ...extra }).success);
+    }
+});
 
 async function listen(app, t) {
     const server = app.listen(0, '127.0.0.1');
@@ -86,7 +101,9 @@ test('HTTP OAuth binds cart quotes to the introspected shop and catalog scope', 
         assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], reference);
         assert.equal(options.redirect, 'error');
         quotes.push({ shopId: url.searchParams.get('shop_id'), body: JSON.parse(options.body) });
-        return Response.json(quoteStatus === 200 ? data : {}, { status: quoteStatus });
+        const quote = JSON.parse(options.body).context === 'delivery' ? extendedQuote : data;
+        const error = { code: 'invalid_combination', message: 'Hidden pricing data' };
+        return Response.json(quoteStatus === 200 ? quote : { error }, { status: quoteStatus });
     };
 
     const app = express();
@@ -128,6 +145,11 @@ test('HTTP OAuth binds cart quotes to the introspected shop and catalog scope', 
         { ...input, lines: [{ item_id: 2, quantity: 1, variant_ids: [3, 3] }] },
         { ...input, lines: [input.lines[0], { ...input.lines[0], quantity: 2 }] },
         { ...input, lines: [{ item_id: 2, quantity: 1, price: 0 }] },
+        { ...input, lines: [{ item_id: 2, quantity: 1, menu_id: 1, pack_id: 1 }] },
+        { ...input, lines: [{ item_id: 2, quantity: 1, menu_id: 0 }] },
+        { ...input, lines: [{ item_id: 2, quantity: 1.25, menu_id: 1 }] },
+        { ...input, lines: [extended.lines[0], extended.lines[0]] },
+        { ...input, fees: '2' },
     ]) {
         assert.equal((await (await call(invalid)).json()).result?.isError, true);
     }
@@ -136,6 +158,33 @@ test('HTTP OAuth binds cart quotes to the introspected shop and catalog scope', 
     const calculation = (await (await call(input)).json()).result;
     assert.deepEqual(calculation.structuredContent, data);
     assert.deepEqual(quotes.splice(0), [{ shopId: '42', body: input }]);
+
+    for (const [extra, expected] of [
+        [{ customer_id: 4 }, 'catalog.read customers.read'],
+        [{ cashbox_id: 5 }, 'catalog.read settings.read'],
+        [{ zone_id: 0, context: 'delivery' }, 'catalog.read settings.read'],
+        [extended, 'catalog.read customers.read settings.read'],
+    ]) {
+        const required = await call({ ...input, ...extra }, false);
+        assert.equal(required.status, 401);
+        assert.ok(required.headers.get('www-authenticate').includes('scope="' + expected + '"'));
+        const denied = (await (await call({ ...input, ...extra })).json()).result;
+        assert.equal(denied.isError, true);
+        assert.ok(denied._meta['mcp/www_authenticate'][0].includes('scope="' + expected + '"'));
+    }
+    scope = 'catalog.read customers.read settings.read';
+    for (const bad of [{ zone_id: -1 }, { context: 'takeaway' }, { customer_id: '1' }, { cashbox_id: 0 }]) {
+        assert.equal((await (await call({ ...extended, ...bad })).json()).result.isError, true);
+    }
+    assert.deepEqual(quotes, []);
+    assert.deepEqual((await (await call(extended)).json()).result.structuredContent, extendedQuote);
+    assert.deepEqual(quotes.splice(0), [{ shopId: '42', body: extended }]);
+    quoteStatus = 422;
+    const invalidSelection = (await (await call(extended)).json()).result;
+    assert.equal(invalidSelection.isError, true);
+    assert.match(invalidSelection.content[0].text, /invalid_combination/);
+    assert.doesNotMatch(JSON.stringify(invalidSelection), /Hidden pricing data/);
+    assert.deepEqual(quotes.splice(0), [{ shopId: '42', body: extended }]);
 
     quoteStatus = 404;
     const missing = (await (await call(cartWithoutContext)).json()).result;
@@ -171,7 +220,7 @@ test('STDIO uses the managed key for the same JSON route and contract', async (t
             ref: req.get('X-Kash-Mcp-Token-Ref'),
             body: req.body,
         });
-        res.json(data);
+        res.json(req.body.context === 'delivery' ? extendedQuote : data);
     });
     const base = await listen(app, t);
 
@@ -189,5 +238,7 @@ test('STDIO uses the managed key for the same JSON route and contract', async (t
     assert.equal(tools.find(({ name }) => name === 'calculate_cart').annotations.readOnlyHint, true);
     const result = await managed.callTool({ name: 'calculate_cart', arguments: input });
     assert.deepEqual(result.structuredContent, data);
-    assert.deepEqual(received, [{ shopId: '42', auth: 'Bearer ' + partnerKey, ref: undefined, body: input }]);
+    const complete = await managed.callTool({ name: 'calculate_cart', arguments: extended });
+    assert.deepEqual(complete.structuredContent, extendedQuote);
+    assert.deepEqual(received, [input, extended].map(body => ({ shopId: '42', auth: 'Bearer ' + partnerKey, ref: undefined, body })));
 });

@@ -43,7 +43,7 @@ const giftMovement = z.object({
     tendered_amount: monetaryValue.nullable(),
 });
 
-const loyaltyDetails = z.record(z.unknown());
+const loyaltyDetails = z.record(z.string(), z.unknown());
 const loyaltyCards = z.array(loyaltyDetails);
 const loyaltyProgram = z.object({
     currency: z.string(),
