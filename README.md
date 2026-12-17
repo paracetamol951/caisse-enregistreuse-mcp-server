@@ -53,7 +53,9 @@ Use MCP `tools/list` to check the exact names and input schemas on the server yo
 
 ### Buyer service
 
-Run `npm run start:buyer` in a separate environment without merchant or partner credentials. The process listens on `127.0.0.1:8788/mcp/buyer` by default. It exposes only `buyer_get_capabilities`. See [buyer setup and isolation tests](doc/buyer-mcp.md).
+Run `npm run start:buyer` in a separate environment without merchant or partner credentials. The process listens on `127.0.0.1:8788/mcp/buyer` by default. Use `search_shops` and `get_shop` to browse the public French directory, then `get_shop_catalog` and `get_shop_product` to find items, display prices and options. Confirm current prices and availability on the shop website. `buyer_get_capabilities` lists the enabled features. See [buyer setup, cache and isolation tests](doc/buyer-mcp.md).
+
+The optional buyer OAuth pilot adds `buyer_get_connection` to inspect the authorized shop, permissions and expiry. With `buyer.orders.read`, buyers can use `list_my_orders` and `get_my_order` to consult their own online orders at that shop. With `buyer.cart.prepare`, buyers can prepare, review and edit private takeaway carts and request a single-use `get_checkout_link`. The shopper signs in to the matching storefront account and confirms before importing the cart. Rebuilding a cart from an order requires both permissions. The pilot requires a dedicated resource-server credential and the PHP cart and handoff migrations. The five public tools remain available anonymously. No tool submits orders, reserves stock or processes payments.
 
 ## Find the right tool
 

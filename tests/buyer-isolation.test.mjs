@@ -1,59 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
-import { createServer } from 'node:net';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-
-// Use the actual compiled entry points, without any local credentials or .env file.
-const cleanEnv = { SystemRoot: process.env.SystemRoot, DOTENV_CONFIG_PATH: 'tests/nonexistent-buyer.env' };
-const buyerPath = '/mcp/buyer';
-const protocols = ['2025-11-25', '2026-07-28'];
-
-async function start(t, entry, config) {
-    const probe = createServer().listen(0, '127.0.0.1');
-    await once(probe, 'listening');
-    const port = String(probe.address().port);
-    await new Promise(resolve => probe.close(resolve));
-
-    const child = spawn(process.execPath, ['build/' + entry + '.js'], {
-        env: { ...cleanEnv, ...config(port) }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-    });
-    let logs = '';
-    child.stderr.on('data', chunk => { logs += chunk; });
-    const exited = once(child, 'exit');
-    async function stop() {
-        if (child.exitCode === null && child.signalCode === null) child.kill();
-        await exited;
-    }
-    t.after(stop);
-    await Promise.race([
-        once(child.stdout, 'data', { signal: AbortSignal.timeout(60000) }),
-        exited.then(() => { throw new Error('Unexpected shutdown of ' + entry + ': ' + logs); }),
-    ]);
-    return { base: 'http://127.0.0.1:' + port, stop };
-}
-
-function rpc(url, version, method, params = {}, headers = {}) {
-    const modern = version === '2026-07-28';
-    const clientInfo = { name: 'isolation-test', version: '1' };
-    if (method === 'initialize') params = { protocolVersion: version, capabilities: {}, clientInfo };
-    if (modern) params = { ...params, _meta: {
-        'io.modelcontextprotocol/protocolVersion': version,
-        'io.modelcontextprotocol/clientInfo': clientInfo,
-        'io.modelcontextprotocol/clientCapabilities': {},
-    } };
-    return fetch(url, {
-        method: 'POST', signal: AbortSignal.timeout(10000),
-        headers: {
-            'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
-            'MCP-Protocol-Version': version,
-            ...(modern && { 'Mcp-Method': method }),
-            ...(modern && method === 'tools/call' && { 'Mcp-Name': params.name }),
-            ...headers,
-        },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-    });
-}
+import { cleanEnv, buyerPath, protocols, start, rpc } from './buyer-http.mjs';
 
 async function list(url, version) {
     const reply = await rpc(url, version, 'tools/list');
@@ -85,15 +33,18 @@ test('buyer and existing merchant/partner processes have disjoint routes and too
         const info = version === protocols[0] ? result.serverInfo : result._meta['io.modelcontextprotocol/serverInfo'];
         assert.equal(info.name, 'kash-buyer');
         const tools = await list(url, version);
-        assert.deepEqual(tools.map(tool => tool.name), ['buyer_get_capabilities']);
-        assert.deepEqual(tools[0].securitySchemes, [{ type: 'noauth' }]);
-        assert.equal(tools[0].annotations.readOnlyHint, true);
+        const features = ['search_shops', 'get_shop', 'get_shop_catalog', 'get_shop_product'];
+        assert.deepEqual(tools.map(tool => tool.name), ['buyer_get_capabilities', ...features]);
+        for (const tool of tools) {
+            assert.deepEqual(tool.securitySchemes, [{ type: 'noauth' }]);
+            assert.equal(tool.annotations.readOnlyHint, true);
+        }
         const call = await rpc(url, version, 'tools/call', { name: tools[0].name, arguments: {} });
-        assert.deepEqual((await call.json()).result.structuredContent, { service: 'kash-buyer', features: [] });
+        assert.deepEqual((await call.json()).result.structuredContent, { service: 'kash-buyer', features });
         for (const [path, name] of [['/mcp', 'order_create'], ['/mcp/partner', 'partner_list_products']]) {
             const names = (await list(merchant.base + path, version)).map(tool => tool.name);
             assert.ok(names.includes(name), name);
-            assert.ok(!names.includes(tools[0].name));
+            assert.ok(!tools.some(tool => names.includes(tool.name)));
             const denied = await rpc(url, version, 'tools/call', { name, arguments: {} });
             const message = await denied.json();
             assert.ok(message.error || message.result?.isError, name);
