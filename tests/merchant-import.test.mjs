@@ -51,6 +51,16 @@ for (const version of ['2025-11-25', '2026-07-28']) {
         }
         const original = (await post(full)).result;
         assert.ok(original.tools.length > 200);
+        const registered = new Set(original.tools.map(t => t.name));
+        for (const tool of original.tools) {
+            assert(tool.title?.trim(), tool.name);
+            assert.equal(tool.annotations.title, tool.title, tool.name);
+            const references = tool.description.split(/[^a-zA-Z0-9_]+/).filter(n => n !== tool.name && registered.has(n));
+            assert.deepEqual(references, [], tool.name);
+            if (/^(mailbox_request_(send|reply)|timeline_(create|update)_event)$/.test(tool.name)) {
+                assert.match(tool.description, /Kash\.click .* API/);
+            }
+        }
         assert.equal(original.nextCursor, undefined);
         const combined = [];
         const sizes = [];

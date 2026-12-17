@@ -1,4 +1,5 @@
 import { requestBudget, type Limits } from './requestBudget.js';
+import { merchantToolMetadata } from './merchantToolMetadata.js';
 import { readJson } from '../support/responseBody.js';
 import { version } from '../runtime.js';
 import express, { type Express, type Request, type Response } from 'express';
@@ -144,8 +145,12 @@ function withSecuritySchemes<Tool extends { _meta?: Record<string, unknown> }>(t
     return Array.isArray(schemes) ? { ...tool, securitySchemes: schemes } : tool;
 }
 
+function discoveryTools(tools: ListToolsResult['tools'], partner: boolean) {
+    return tools.map(tool => withSecuritySchemes(partner ? tool : merchantToolMetadata(tool)));
+}
+
 class KashMcpLegacyTransport extends StreamableHTTPServerTransport {
-    constructor(private readonly listRequestIds: ReadonlySet<RequestId>) {
+    constructor(private readonly listRequestIds: ReadonlySet<RequestId>, private readonly isPartner: boolean) {
         super({
             sessionIdGenerator: undefined,
             enableJsonResponse: true,
@@ -159,7 +164,7 @@ class KashMcpLegacyTransport extends StreamableHTTPServerTransport {
             if (list.success) {
                 return super.send({
                     ...message,
-                    result: { ...message.result, tools: list.data.tools.map(withSecuritySchemes) },
+                    result: { ...message.result, tools: discoveryTools(list.data.tools, this.isPartner) },
                 }, options);
             }
         }
@@ -379,7 +384,7 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
                 // would also compile output validators that disappear on client.close().
                 const result = await callRegistry(registry(), client =>
                     client.request({ method: 'tools/list', params: { cursor: upstreamCursor } }, ListToolsResultSchema));
-                return { ...result, tools: result.tools.map(withSecuritySchemes) };
+                return { ...result, tools: discoveryTools(result.tools, partner) };
             });
             const variant = trial && !partner && mode === 'full' && cursor === undefined && req.body?.method === 'tools/list'
                 ? await importTrial(trial, grant?.shopId) : undefined;
@@ -412,7 +417,7 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
         for (const message of messages) {
             if (isJSONRPCRequest(message) && message.method === 'tools/list') listRequestIds.add(message.id);
         }
-        const transport = new KashMcpLegacyTransport(listRequestIds);
+        const transport = new KashMcpLegacyTransport(listRequestIds, partner);
         await server.connect(transport);
         res.once('close', () => { void server.close().catch(() => {}); });
         await transport.handleRequest(req, res, req.body);
