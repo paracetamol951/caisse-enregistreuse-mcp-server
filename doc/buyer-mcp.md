@@ -9,6 +9,17 @@ Le projet produit deux processus HTTP indépendants. Le transport MCP sans état
 
 Les commandes de la caisse, ses autorisations, ses adresses de découverte OAuth et le mode STDIO sont conservés. L’acheteur dispose de cinq outils publics en lecture seule. Le pilote OAuth ajoute huit outils privés pour vérifier sa connexion, consulter ses commandes en ligne, préparer des paniers à emporter et les retrouver sur la boutique. Il ne valide aucune commande et ne prélève aucun paiement.
 
+## Lire le guide intégré
+
+Les deux versions HTTP acceptent `resources/list` et `resources/read`. Pour ouvrir le sommaire de la connexion courante, envoyez les paramètres `{"uri":"kash://guide/start"}` à `resources/read`. Les clients sans prise en charge des ressources peuvent consulter `buyer_get_capabilities` et `tools/list`.
+
+| Accès | Rubriques du guide |
+| --- | --- |
+| Public | `kash://guide/shops` pour trouver un établissement et `kash://guide/catalog` pour comparer les produits et les options. |
+| Pilote OAuth activé | Le sommaire ajoute `kash://guide/connection`, `kash://guide/orders`, `kash://guide/cart` et `kash://guide/checkout`. |
+
+Le guide est statique et propre au processus acheteur. Sans jeton, sa consultation ne sollicite ni l’annuaire, ni les catalogues, ni le service d’identité. Les rubriques du pilote expliquent les actions disponibles avant connexion. Pour accéder à ses données, le client doit ensuite autoriser les actions dans la boutique choisie. Si le client MCP transmet un jeton, le serveur le vérifie à chaque requête.
+
 ## Rechercher un commerce
 
 | Outil | Exemple de paramètres | Résultat |
@@ -131,7 +142,7 @@ Le contexte de construction contient les fichiers de dépendances, la configurat
 
 1. Exécuter `npm test` pour compiler le projet et vérifier les suites existantes et acheteur. `npm run test:buyer` cible le démarrage des deux processus, la découverte et les appels avec les protocoles 2025-11-25 et 2026-07-28, le refus des identifiants de gestion et la disponibilité de la caisse après arrêt de l'acheteur.
 2. Prévoir un service distinct avec ses propres limites de mémoire, de CPU et de trafic. Maintenir le port interne et `/healthz` hors de l'accès public.
-3. Lors d’une mise en production autorisée, réserver les routes exactes `/mcp/buyer` et `/.well-known/oauth-protected-resource/mcp/buyer` à ce processus en conservant le chemin. Préserver les routes commerçant et partenaire, y compris leurs métadonnées OAuth. En cas d’indisponibilité, ne jamais renvoyer les appels acheteurs vers le serveur commerçant.
+3. Lors d’une mise en production autorisée, réserver les routes exactes `/mcp/buyer`, `/mcp/buyer/server-card` et `/.well-known/oauth-protected-resource/mcp/buyer` à ce processus en conservant le chemin. Préserver les routes commerçant et partenaire, y compris leurs métadonnées OAuth. En cas d’indisponibilité, ne jamais renvoyer les appels acheteurs vers le serveur commerçant.
 4. Pour désactiver le service, retirer uniquement le routage acheteur et arrêter son processus. Vérifier de nouveau la découverte des deux routes de gestion.
 
 Les tests Node.js utilisent des sources locales fictives. Dans le projet PHP, `tests/shop_directory_cache_test.php` et `tests/shop_catalog_cache_test.php` vérifient les compteurs SQL et les règles de publication. Pour valider le parcours complet, compiler le MCP, définir `KASH_CONSUMER_TEST_MCP_DIR` sur la racine de ce projet et lancer `node tests/consumer_oauth_browser_test.js` depuis le projet PHP. Le mode OAuth nécessite la préparation des lots 4A à 4C. Les lots 4D et 5 utilisent le schéma existant. Installer la route PHP de lecture avant d’activer les outils privés de cette version.

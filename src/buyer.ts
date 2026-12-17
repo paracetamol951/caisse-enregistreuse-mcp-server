@@ -1,3 +1,4 @@
+import { version, shutdownOnSignal } from './runtime.js';
 import express from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { McpHttp } from './support/mcpHttp.js';
@@ -7,6 +8,8 @@ import { createCatalogues, registerCatalogueTools } from './buyer/catalogue.js';
 import { connectionTool, mountBuyerOAuth } from './buyer/oauth.js';
 import { orderTools } from './buyer/orders.js';
 import { cartTools } from './buyer/cart.js';
+import { buyerGuide } from './buyer/guide.js';
+import { mountCard } from './support/mcpDiscovery.js';
 
 // This entry point deliberately does not load the merchant's .env or its tool registry.
 const merchantSecrets = [
@@ -24,8 +27,7 @@ if (!['127.0.0.1', '0.0.0.0'].includes(host) || !/^[1-9]\d{0,4}$/.test(port) || 
     throw new Error('Invalid MCP buyer bind address or port.');
 }
 
-const info = { name: 'kash-buyer', version: '1.0.0' };
-const http = new McpHttp(info, 32 * 1024);
+const info = { name: 'kash-buyer', version };
 const loadDirectory = createDirectory(process.env.MCP_BUYER_DIRECTORY_ORIGIN);
 const loadCatalogue = createCatalogues(loadDirectory, process.env.MCP_BUYER_DIRECTORY_ORIGIN);
 const path = '/mcp/buyer';
@@ -41,7 +43,10 @@ app.get('/healthz', (_req, res) => {
     res.set('Cache-Control', 'no-store').json({ service: info.name, status: 'ok' });
 });
 
+mountCard(app, 'buyer');
 const authenticate = mountBuyerOAuth(app);
+const guide = buyerGuide(Boolean(authenticate));
+const http = new McpHttp(info, 32 * 1024, guide);
 app.post(path, (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     const origin = req.get('Origin');
@@ -68,12 +73,15 @@ app.post(path, (req, res, next) => {
 http.mount(app, path, async (req, res) => {
     // At most 4 top-level fields + 20 x (1 line + 3 fields + 5 options).
     const isCart = authenticate && req.body?.method === 'tools/call' && cartTools.includes(req.body?.params?.name);
-    const server = new McpServer(info, { maxToolInputElements: isCart ? 192 : 128 });
+    const server = new McpServer(info, {
+        maxToolInputElements: isCart ? 192 : 128,
+        instructions: guide.instructions,
+    });
     if (authenticate && !(await authenticate(req, res, server))) return;
     const modern = await http.isModern(req);
     server.registerTool('buyer_get_capabilities', {
         title: 'Kash buyer capabilities',
-        description: 'List enabled features on this server. Public shop and catalogue tools do not place orders or handle payments.',
+        description: 'List enabled shopping features. Read kash://guide/start for the shopping guide. No tool places orders, reserves stock or takes payment.',
         inputSchema: {},
         annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         _meta: { securitySchemes: [{ type: 'noauth' }] },
@@ -87,5 +95,7 @@ http.mount(app, path, async (req, res) => {
     await http.serve(server, req, res, modern);
 });
 
-app.listen(Number(port), host, () => console.log(`Kash buyer MCP listening on http://${host}:${port}${path}`))
+const listener = app.listen(Number(port), host, () => console.log(`Kash buyer MCP listening on http://${host}:${port}${path}`))
     .on('error', () => { console.error('Cannot start the Kash buyer MCP listener.'); process.exit(1); });
+
+shutdownOnSignal(listener);

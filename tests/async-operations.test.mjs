@@ -166,8 +166,11 @@ test('HTTP OAuth sends partner operations for the introspected shop and checks i
     const call = async (name, args, token) => (await request('tools/call', { name, arguments: args }, token)).json();
     const listed = (await (await request('tools/list', {}, '')).json()).result.tools;
     for (const name of Object.values(tools)) assert.ok(listed.some((tool) => tool.name === name));
-    assert.equal(listed.find(({ name }) => name === tools.prepareImport).annotations.readOnlyHint, true);
-    assert.equal(listed.find(({ name }) => name === tools.confirmImport).annotations.readOnlyHint, false);
+    for (const name of Object.values(tools)) {
+        const { annotations } = listed.find(tool => tool.name === name);
+        assert.equal(annotations.readOnlyHint, [tools.status, tools.result].includes(name), name);
+        assert.equal(annotations.destructiveHint, [tools.confirmImport, tools.confirmCustomers].includes(name), name);
+    }
     const unauthorized = await request('tools/call', {
         name: tools.exportSales,
         arguments: { ...salesDates, idempotencyKey: requestKey },

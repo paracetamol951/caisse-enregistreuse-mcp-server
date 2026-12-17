@@ -6,6 +6,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isJSONRPCRequest, isJSONRPCResultResponse, ListToolsResultSchema, type JSONRPCMessage, type RequestId } from '@modelcontextprotocol/sdk/types.js';
+import { registerGuidePages, registerModernGuidePages, type TaskGuide } from './taskGuide.js';
 
 type ServerInfo = { name: string; version: string };
 
@@ -37,7 +38,9 @@ class KashMcpLegacyTransport extends StreamableHTTPServerTransport {
     }
 }
 
-async function serveModernMcp(tools: McpServer, req: Request, res: Response, serverInfo: ServerInfo, maxRequestBodySize: number): Promise<void> {
+async function serveModernMcp(
+    tools: McpServer, req: Request, res: Response, serverInfo: ServerInfo, maxRequestBodySize: number, guide: TaskGuide,
+): Promise<void> {
     // Share the existing tool registry and validators with the legacy HTTP transport.
     async function callRegistry<T>(run: (client: Client) => Promise<T>): Promise<T> {
         const client = new Client({ name: 'kash-tool-registry', version: '1.0.0' });
@@ -53,7 +56,11 @@ async function serveModernMcp(tools: McpServer, req: Request, res: Response, ser
     }
 
     const handler = createMcpHandler(() => {
-        const server = new Server(serverInfo, { capabilities: { tools: {} } });
+        const server = new Server(serverInfo, {
+            capabilities: { tools: {}, resources: {} },
+            instructions: guide.instructions,
+        });
+        registerModernGuidePages(server, guide.pages);
         server.setRequestHandler('tools/list', async ({ params }) => {
             const result: unknown = await callRegistry(client => client.listTools({ cursor: params?.cursor }));
             if (!isSpecType.ListToolsResult(result)) throw new Error('Invalid Kash tool list');
@@ -78,7 +85,11 @@ async function serveModernMcp(tools: McpServer, req: Request, res: Response, ser
 
 // Only transport is shared. Each process owns its routes, authentication and per-request tool registry.
 export class McpHttp {
-    constructor(private readonly serverInfo: ServerInfo, private readonly maxRequestBodySize: number) {}
+    constructor(
+        private readonly serverInfo: ServerInfo,
+        private readonly maxRequestBodySize: number,
+        private readonly guide: TaskGuide,
+    ) {}
 
     mount(app: Express, path: string, serve: (req: Request, res: Response) => Promise<void>): void {
         const parseMcpJson = express.json({ limit: this.maxRequestBodySize });
@@ -107,7 +118,8 @@ export class McpHttp {
     }
 
     async serve(server: McpServer, req: Request, res: Response, modern: boolean): Promise<void> {
-        if (modern) return serveModernMcp(server, req, res, this.serverInfo, this.maxRequestBodySize);
+        if (modern) return serveModernMcp(server, req, res, this.serverInfo, this.maxRequestBodySize, this.guide);
+        registerGuidePages(server, this.guide.pages);
         const messages: unknown[] = Array.isArray(req.body) ? req.body : [req.body];
         const listRequestIds = new Set<RequestId>();
         for (const message of messages) {

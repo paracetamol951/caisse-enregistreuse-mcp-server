@@ -1,14 +1,18 @@
+import { requestBudget, type Limits } from './requestBudget.js';
+import { readJson } from '../support/responseBody.js';
+import { version } from '../runtime.js';
 import express, { type Express, type Request, type Response } from 'express';
 import { toNodeHandler, toWebRequest } from '@modelcontextprotocol/node';
-import { createMcpHandler, isLegacyRequest, isSpecType, PROTOCOL_VERSION_META_KEY, ResourceNotFoundError, Server } from '@modelcontextprotocol/server';
+import { createMcpHandler, isLegacyRequest, isSpecType, PROTOCOL_VERSION_META_KEY, Server } from '@modelcontextprotocol/server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { isJSONRPCRequest, isJSONRPCResultResponse, ListToolsRequestSchema, ListToolsResultSchema, type ListToolsResult, type JSONRPCMessage, type RequestId } from '@modelcontextprotocol/sdk/types.js';
-import { sendDiscovery, ToolDiscovery } from './toolDiscovery.js';
+import { discoveryPage, sendDiscovery, ToolDiscovery } from './toolDiscovery.js';
 import { z } from 'zod';
+import { registerModernGuidePages } from './taskGuide.js';
 import { guideInstructions, guidePages, registerGuide, type GuideProfile } from '../resources/guide.js';
 import { asyncOperationScopes, registerOAuthAsyncOperationTools } from '../tools/asyncOperations.js';
 import { registerOAuthCartQuoteTool } from '../tools/cartQuote.js';
@@ -43,13 +47,14 @@ function toolElementLimit(messages: unknown[], partner: boolean) {
     return maxToolInputElements;
 }
 
-const serverInfo = { name: 'kash-catalog', version: '1.0.0' };
+const serverInfo = { name: 'kash-catalog', version };
 const claudeClientId = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
 const discoveryMethods = new Set([
     'initialize', 'notifications/initialized', 'tools/list', 'ping',
     'resources/list', 'resources/templates/list',
 ]);
 const publicGuideUris = {
+    merchantReadOnly: new Set(guidePages('merchantReadOnly').map(page => page.uri)),
     merchantOAuth: new Set(guidePages('merchantOAuth').map(page => page.uri)),
     partner: new Set(guidePages('partner').map(page => page.uri)),
 };
@@ -207,16 +212,7 @@ async function serveModernMcp(
             capabilities: { tools: {}, resources: {} },
             instructions: guideInstructions(profile),
         });
-        server.setRequestHandler('resources/list', async () => ({
-            resources: pages.map(({ uri, name, description, mimeType }) => ({ uri, name, description, mimeType })),
-        }));
-        server.setRequestHandler('resources/templates/list', async () => ({ resourceTemplates: [] }));
-        server.setRequestHandler('resources/read', async ({ params }) => {
-            const page = pages.find(item => item.uri === params.uri);
-            if (!page) throw new ResourceNotFoundError(params.uri);
-            const { uri, mimeType, text } = page;
-            return { contents: [{ uri, mimeType, text }] };
-        });
+        registerModernGuidePages(server, pages);
         server.setRequestHandler('tools/list', async ({ params }) => {
             const result: unknown = await list(params?.cursor);
             if (!isSpecType.ListToolsResult(result)) throw new Error('Invalid Kash tool list');
@@ -244,7 +240,14 @@ async function serveModernMcp(
     }
 }
 
-export function mountKashOAuthMcp(app: Express): void {
+export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
+    // Per deployment, never per user agent, OAuth grant or reviewer.
+    const mode = process.env.MCP_KASH_MERCHANT_CATALOG ?? 'full';
+    const traceDiscovery = process.env.MCP_KASH_TRACE_DISCOVERY === '1';
+    if (!['full', 'paged', 'read-only'].includes(mode)) throw new Error('Invalid MCP_KASH_MERCHANT_CATALOG');
+    const readOnlyTools = new Set(['shop_get_capabilities', 'product_list', 'inventory_balances',
+        'sales_summary', 'order_list', 'order_get']);
+    const budget = requestBudget(limits);
     const discovery = new ToolDiscovery();
     const issuerUrl = httpsUrl(process.env.MCP_KASH_OAUTH_ISSUER || 'https://kash.click');
     const issuer = issuerUrl.origin;
@@ -272,7 +275,7 @@ export function mountKashOAuthMcp(app: Express): void {
         });
     }
 
-    async function serve(req: Request, res: Response, path: string, partner: boolean): Promise<void> {
+    async function serve(req: Request, res: Response, path: string, partner: boolean, measure: (ms: number) => void): Promise<void> {
         const resourceId = resource.origin + path;
         const challenge = (scopes: string[], error?: string) => 'Bearer resource_metadata="' + resource.origin + metadataPath + path + '"'
             + (scopes.length ? ', scope="' + scopes.join(' ') + '"' : '')
@@ -297,7 +300,7 @@ export function mountKashOAuthMcp(app: Express): void {
         const request = await toWebRequest(req, req.body, { maxRequestBodySize: mcpRequestBodyLimit });
         const modern = !(await isLegacyRequest(request, req.body));
         const messages: unknown[] = Array.isArray(req.body) ? req.body : [req.body];
-        const profile = partner ? 'partner' : 'merchantOAuth';
+        const profile = partner ? 'partner' : mode === 'read-only' ? 'merchantReadOnly' : 'merchantOAuth';
         const protectedIndex = messages.findIndex(message => {
             const { method, params } = (message ?? {}) as { method?: unknown; params?: { uri?: unknown } };
             if (method === 'resources/read') {
@@ -319,9 +322,11 @@ export function mountKashOAuthMcp(app: Express): void {
             if (partner) partnerEnvironment = token.startsWith('kmp_test_') ? 'test' : 'production';
             const introspect = partnerEnvironment === 'production' ? '/oauth/partner/production/introspect'
                 : partnerEnvironment === 'test' ? '/oauth/partner/introspect' : '/oauth/introspect';
+            const started = performance.now();
             const check = await callKash(introspect, { token });
             if (!check.ok) throw new Error('Kash introspection unavailable');
-            const authResult = introspectionResponse.parse(await check.json());
+            const authResult = introspectionResponse.parse(await readJson(check, 65536));
+            measure(performance.now() - started);
             if (!authResult.active || authResult.iss !== issuer || authResult.aud !== resourceId
                 || authResult.exp <= Math.floor(Date.now() / 1000) || (partner && !authResult.shop_id)) {
                 reject(401, scopes, 'invalid_token');
@@ -352,21 +357,36 @@ export function mountKashOAuthMcp(app: Express): void {
                     issuer, serviceToken, challenge,
                     grant: authorization && partnerEnvironment ? { ...authorization, environment: partnerEnvironment } : undefined,
                 });
+            } else if (profile === 'merchantReadOnly') {
+                const options = { grant: authorization, issuer, serviceToken, challenge, enabledTools: readOnlyTools };
+                registerOAuthMerchantReads(server, options);
+                registerOAuthStockTools(server, options);
+                registerOAuthPartnerReadTools(server, options);
             } else {
                 registerMerchantTools(server, authorization, challenge);
             }
             return server;
         }
 
-        const list: ListTools = cursor => {
+        const list: ListTools = async cursor => {
             const version = modern ? req.body?.params?._meta?.[PROTOCOL_VERSION_META_KEY] : req.get('MCP-Protocol-Version');
-            return discovery.list(profile, modern, version, cursor, async () => {
+            const paged = !partner && mode === 'paged';
+            const upstreamCursor = paged ? undefined : cursor;
+            const catalog = await discovery.list(profile, modern, version, upstreamCursor, async () => {
                 // A short-lived client only needs the validated catalogue. listTools()
                 // would also compile output validators that disappear on client.close().
                 const result = await callRegistry(registry(), client =>
-                    client.request({ method: 'tools/list', params: { cursor } }, ListToolsResultSchema));
+                    client.request({ method: 'tools/list', params: { cursor: upstreamCursor } }, ListToolsResultSchema));
                 return { ...result, tools: result.tools.map(withSecuritySchemes) };
             });
+            const result = paged ? discoveryPage(catalog, cursor) : catalog;
+            if (traceDiscovery && !partner) {
+                res.locals.discoveryStats = {
+                    count: result.tools.length, resultBytes: Buffer.byteLength(JSON.stringify(result)),
+                    continuation: cursor !== undefined, more: result.nextCursor !== undefined,
+                };
+            }
+            return result;
         };
         if (modern) {
             await serveModernMcp(() => registry(grant), list, req, res, profile);
@@ -378,6 +398,9 @@ export function mountKashOAuthMcp(app: Express): void {
         }
         // Keep the full per-request registry for ordinary calls and mixed JSON-RPC batches.
         const server = registry(grant);
+        if (!partner && mode === 'paged' && Array.isArray(req.body)) {
+            server.server.setRequestHandler(ListToolsRequestSchema, ({ params }) => list(params?.cursor));
+        }
         registerGuide(server, profile);
         const listRequestIds = new Set<RequestId>();
         for (const message of messages) {
@@ -445,7 +468,7 @@ export function mountKashOAuthMcp(app: Express): void {
                 upstream = 'oauth';
                 const reply = await callKash('/oauth/catalog', { token_ref: grant.tokenRef, after: cursor, limit: String(limit) });
                 if (!reply.ok) throw new KashReadError(reply.status);
-                const data = catalogResponse.parse(await reply.json());
+                const data = catalogResponse.parse(await readJson(reply));
                 return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
             } catch (error) {
                 if (error instanceof KashReadError && error.status === 401) return reconnect();
@@ -483,7 +506,17 @@ export function mountKashOAuthMcp(app: Express): void {
                     res.status(status).json({ error: code });
                     return;
                 }
-                void serve(req, res, path, partner).catch(() => {
+                if (traceDiscovery && !partner && (discoveryMethods.has(req.body?.method) || req.body?.method === 'server/discover')) {
+                    const started = performance.now();
+                    // Whitelisted discovery methods only. Never log the cursor, credentials or identity.
+                    const method = req.body.method;
+                    res.once('close', () => console.info('Kash MCP discovery', JSON.stringify({
+                        time: new Date().toISOString(), requestId: res.getHeader('X-Request-Id'),
+                        mode, method, status: res.statusCode, finished: res.writableFinished,
+                        elapsedMs: Math.round(performance.now() - started), ...res.locals.discoveryStats,
+                    })));
+                }
+                void budget(req, res, measure => serve(req, res, path, partner, measure)).catch(() => {
                     if (!res.headersSent) res.status(503).json({ error: 'temporarily_unavailable' });
                     else res.end();
                 });
@@ -491,6 +524,6 @@ export function mountKashOAuthMcp(app: Express): void {
         });
         app.all(path, (_req, res) => { res.set('Allow', 'POST').sendStatus(405); });
     }
-    mountResource('/mcp', kashOAuthScopes, false);
+    mountResource('/mcp', mode === 'read-only' ? ['catalog.read', 'sales.read', 'reports.read'] : kashOAuthScopes, false);
     mountResource('/mcp/partner', partnerApplicationScopes, true);
 }

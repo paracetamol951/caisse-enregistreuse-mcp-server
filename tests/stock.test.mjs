@@ -12,8 +12,9 @@ async function setup(t) {
     let status = 200;
     const app = express();
     app.use(express.json());
-    app.get('/workers/getPlus.php', (req, res) => {
-        calls.push({ ...req.query });
+    app.post('/workers/getPlus.php', express.urlencoded({ extended: false }), (req, res) => {
+        assert.equal(req.query.key, undefined);
+        calls.push({ ...req.query, key: req.body.key });
         if (req.query.format === 'json') return res.json(response);
         res.send('export');
     });

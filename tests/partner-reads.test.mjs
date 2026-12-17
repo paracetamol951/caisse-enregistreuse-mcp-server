@@ -187,13 +187,17 @@ test('STDIO requires a managed key and reads both routes via the selected shop',
     const requestOptions = { timeout: 180_000 };
     const received = [];
     const app = express();
-    app.get('/workers/getSales.php', (req, res) => {
+    app.post('/workers/getSales.php', express.urlencoded({ extended: false }), (req, res) => {
+        assert.equal(req.query.key, undefined);
+        assert.equal(req.body.key, 'legacy-value');
         assert.equal(req.query.formatExport, 'Std');
         assert.equal(req.query.shopID, '42');
         res.type('html').send(legacyReport);
     });
     let historicListCalls = 0;
-    app.get('/workers/getClients.php', (req, res) => {
+    app.post('/workers/getClients.php', express.urlencoded({ extended: false }), (req, res) => {
+        assert.equal(req.query.key, undefined);
+        assert.equal(req.body.key, partnerKey);
         historicListCalls++;
         assert.equal(req.query.format, 'csv');
         res.type('csv').send(legacyCsv);

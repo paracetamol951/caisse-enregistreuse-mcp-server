@@ -1,48 +1,20 @@
-# ---------- Build stage ----------
 FROM node:24-alpine AS builder
-
-# Optimisations réseau / build
-ENV NODE_ENV=development \
-    CI=true
-
 WORKDIR /app
+COPY package.json package-lock.json tsconfig.json ./
+RUN npm ci --no-audit --no-fund
+COPY src ./src
+RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 
-# Copie sélective pour profiter du cache Docker
-COPY package.json package-lock.json* ./
-COPY tsconfig.json ./
-
-# Installe TOUTES les deps (prod + dev) pour pouvoir builder
-RUN npm ci
-
-# Copie du code
-COPY . .
-
-# Build TypeScript -> build/
-RUN npm run build
-
-# ---------- Runtime stage ----------
-FROM node:24-alpine AS runtime
-
-ENV NODE_ENV=production \
-    # Langue par défaut (peut être "fr" ou "en")
-    MCP_LANG=fr \
-    # Port exposé par l'app (src/index.ts -> 8787 si non défini)
-    PORT=8787
-
+FROM node:24-alpine
 WORKDIR /app
-
-# On ne copie que le strict nécessaire pour la prod
-COPY package.json package-lock.json* ./
-RUN npm ci --omit=dev
-
-# Copie des artefacts buildés + fichiers utiles (manifest, locales…)
+ENV NODE_ENV=production MCP_LANG=fr PORT=8787
+COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/build ./build
-COPY --from=builder /app/manifest.*.json /app/manifest.template.json ./
-COPY --from=builder /app/locales ./locales
-COPY --from=builder /app/scripts ./scripts
-
+COPY package.json manifest.template.json ./
+COPY locales ./locales
+COPY scripts ./scripts
+COPY static ./static
+USER node
 EXPOSE 8787
-
-# Lancement en mode HTTP (endpoint /mcp)
-# Équivalent à: npm run start:stdio ; could also be start:http if redis server present
-CMD ["node", "build/index.js", "--stdio"]
+HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "build/index.js", "--http"]

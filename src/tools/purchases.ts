@@ -349,7 +349,7 @@ const tools = [
     definePartnerTool('purchase_order_receive', 'Receive a delivery against a purchase order',
         'Record the reviewed delivery once against its order lines. Adds article or material stock and keeps outstanding quantities open. Never also record a direct receipt. Retry only with identical arguments and key.',
         ['purchase_orders.read', 'receipts.write'], { ...receiptInput, ...key }, written(delivery),
-        args => write('/purchase-orders/' + args.orderID + '/receipts', args.idempotencyKey, receiptBody(args)), add),
+        args => write('/purchase-orders/' + args.orderID + '/receipts', args.idempotencyKey, receiptBody(args)), change),
     definePartnerTool('purchase_order_close_remainder', 'Close the outstanding purchase order quantities',
         'After the user confirms that the remaining quantities will never arrive, close the outstanding balance of a partially received order. Adds no stock.',
         ['purchase_orders.write', 'receipts.write'], { orderID: id, ...version, ...reason, ...key, ...confirm }, written(delivery),

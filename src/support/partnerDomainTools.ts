@@ -1,3 +1,4 @@
+import { readJson } from '../support/responseBody.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -43,6 +44,7 @@ export type PartnerOAuthOptions = {
     serviceToken: string;
     challenge(scopes: string[], error?: string): string;
     operationScopes?: (name: string, args: unknown) => readonly string[];
+    enabledTools?: ReadonlySet<string>;
 };
 type PartnerTool = {
     name: string;
@@ -112,22 +114,28 @@ async function callPartner(
             signal: AbortSignal.timeout(15000),
         });
         if (!response.ok && connection.onFailure) {
-            const body = await response.json().catch(() => null);
+            const body = await readJson(response).catch(() => null);
             return connection.onFailure(response.status, body?.error?.code);
         }
         if (response.status === 401) {
             return connection.onUnauthorized?.() ?? toolError('The Kash partner credential was rejected.');
         }
         if (!response.ok) {
-            const error = (await response.json().catch(() => null))?.error;
+            const error = (await readJson(response).catch(() => null))?.error;
             const code = error?.code;
             if (request.errorMessages && typeof code === 'string' && Object.hasOwn(request.errorMessages, code)) {
                 // SDK clients also validate structuredContent on failures against the success schema.
                 const message = request.errorMessages[code];
                 return toolError('[' + code + '] ' + (typeof message === 'string' ? message : message(error, response.status)));
             }
-            if (response.status === 409 && request.idempotencyKey) {
-                return toolError('Kash found a conflicting operation or resource state. Retry the original request with the same key and arguments.');
+            if (response.status === 409) {
+                if (code === 'idempotency_conflict') {
+                    return toolError('The key belongs to a different request. Reconcile the original operation before proceeding.');
+                }
+                if (request.idempotencyKey && ['operation_in_progress', 'idempotency_in_progress'].includes(code)) {
+                    return toolError('Operation in progress. Check its status first. Retry only with the same key and arguments.');
+                }
+                return toolError('Resource conflict. Read the current state and review the changes before submitting a new request.');
             }
             if (response.status === 403 || response.status === 422) {
                 if (response.status === 403 && code === 'personal_vouchers_disabled') {
@@ -141,7 +149,7 @@ async function callPartner(
         }
 
         if (request.pdf) return await request.pdf(response);
-        const payload = await response.json();
+        const payload = await readJson(response);
         const projection = typeof request.projection === 'function'
             ? request.projection(connection.shopId, connection.oauthScopes) : request.projection;
         const data: Record<string, unknown> = (projection ?? output).parse(request.captureReplay
@@ -208,6 +216,7 @@ export function registerOAuthPartnerTools(
 ): void {
     const { grant, issuer, serviceToken, challenge } = options;
     for (const tool of tools) {
+        if (options.enabledTools && !options.enabledTools.has(tool.name)) continue;
         tool.register(server, (args) => {
             const scopes = [...new Set([...tool.scopes, ...(options.operationScopes?.(tool.name, args) ?? [])])];
             const reconnect = () => toolError('Reconnect your Kash account to use this tool.', challenge(scopes, 'invalid_token'));
@@ -233,8 +242,8 @@ export function registerStdioPartnerTools(server: McpServer, tools: readonly Par
     const base = process.env.API_BASE || 'https://kash.click';
     for (const tool of tools) {
         tool.register(server, async () => {
-            const { getSessionAuth } = await import('../context.js');
-            const shopId = getSessionAuth()?.SHOPID ?? process.env.SHOPID ?? process.env.MCP_SHOPID;
+            const { getStdioShopId } = await import('../context.js');
+            const shopId = getStdioShopId();
             if (!shopId || !/^[1-9][0-9]{0,18}$/.test(shopId)) {
                 return toolError('Configure a Kash shop ID to use this tool.');
             }

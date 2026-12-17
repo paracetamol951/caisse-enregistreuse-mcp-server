@@ -223,7 +223,8 @@ test('HTTP OAuth enforces coupon and voucher scopes, confirms issuance and forwa
     assert.deepEqual(upstream.at(-1).body, couponInput);
     const conflict = await call('coupon_issue', { ...issueArgs, name: 'Conflit' });
     assert.equal(conflict.result.isError, true);
-    assert.match(conflict.result.content[0].text, /same key and arguments/);
+    assert.match(conflict.result.content[0].text, /current state/);
+    assert.doesNotMatch(conflict.result.content[0].text, /retry/i);
     assert.ok(!JSON.stringify(conflict).includes(code));
 
     const created = await call('personal_voucher_issue', { ...voucherInput, customer_id: 12, idempotency_key: voucherKey, actor_id: 99 });

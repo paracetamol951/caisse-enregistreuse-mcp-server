@@ -64,6 +64,7 @@ test('STDIO keeps login and account creation credentials in the session', async 
     t.after(() => client.close());
     transport.stderr?.resume();
     await client.connect(transport);
+    assert.equal(client.getServerVersion().version, (await import('../package.json', { with: { type: 'json' } })).default.version);
 
     const { tools } = await client.listTools();
     for (const { name } of [login, create]) {
@@ -105,4 +106,77 @@ test('STDIO keeps login and account creation credentials in the session', async 
 
     assert.deepEqual(requests[0], { email, otp, challengeId, accountID });
     assert.deepEqual(requests[2], { email, accountTitle: shopName });
+});
+
+test('STDIO logout blocks both environment credentials until an explicit login', async t => {
+    const calls = [];
+    const key = 'example+key&secret=1';
+    const app = express();
+    app.use(express.urlencoded({ extended: false }));
+    app.use((req, res) => {
+        calls.push({ method: req.method, url: req.originalUrl, body: req.body, shop: req.query.idboutique });
+        if (req.path === '/workers/getAuthTokenWithOTP.php') {
+            return res.json({ success: true, SHOPID: '73', APIKEY: 'new-key' });
+        }
+        res.json({ data: [], pagination: { next_cursor: null } });
+    });
+    const service = app.listen(0, '127.0.0.1');
+    await once(service, 'listening');
+    const client = new Client({ name: 'logout-test', version: '1' });
+    t.after(async () => { await client.close(); service.close(); });
+    await client.connect(new StdioClientTransport({
+        command: process.execPath, args: ['build/stdio.js'], stderr: 'ignore',
+        env: { API_BASE: 'http://127.0.0.1:' + service.address().port, SHOPID: '42',
+            APIKEY: key, KASH_PARTNER_API_KEY: 'kash_' + 'a'.repeat(64) },
+    }));
+    const call = (name, args = {}) => client.callTool({ name, arguments: args });
+    const order = () => call('order_detail', { order_id: 1 });
+    assert.ok(!(await order()).isError);
+    assert.equal(calls[0].method, 'POST');
+    assert.equal(calls[0].body.key, key);
+    assert.equal(calls[0].url, '/workers/getOrder.php?idboutique=42&order_id=1');
+    assert.ok(!(await call('product_list')).isError);
+    assert.equal(calls.length, 2);
+    for (let i = 0; i < 2; i++) {
+        const before = calls.length;
+        assert.ok((await call('auth_logout')).structuredContent.success);
+        assert.equal((await order()).isError, true);
+        assert.equal((await call('product_list')).isError, true);
+        assert.equal((await call('account_show_infos')).isError, true);
+        assert.equal(calls.length, before);
+        assert.ok(!(await call('auth_login_with_otp', { email: 'user@example.test', accountID: '73',
+            challengeId: 'a'.repeat(32), otp: '123456' })).isError);
+        assert.ok(!(await order()).isError);
+        assert.equal(calls.at(-1).shop, '73');
+        assert.equal(calls.at(-1).body.key, 'new-key');
+    }
+});
+
+test('legacy STDIO reports HTTP and business failures without returning private error bodies', async t => {
+    let status = 503;
+    let redirected = false;
+    const app = express();
+    app.all('/redirected', (_req, res) => { redirected = true; res.json({}); });
+    app.use((_req, res) => {
+        if (status === 307) return res.redirect(307, '/redirected');
+        if (status === 502) return res.status(status).send('<html>PRIVATE</html>');
+        res.status(status).json({ success: false, error: 'PRIVATE' });
+    });
+    const service = app.listen(0, '127.0.0.1');
+    await once(service, 'listening');
+    const client = new Client({ name: 'error-test', version: '1' });
+    t.after(async () => { await client.close(); service.close(); });
+    await client.connect(new StdioClientTransport({
+        command: process.execPath, args: ['build/stdio.js'], stderr: 'ignore',
+        env: { API_BASE: 'http://127.0.0.1:' + service.address().port, SHOPID: '42', APIKEY: 'example' },
+    }));
+    for (status of [503, 401, 403, 429, 502, 200, 307]) {
+        for (const [name, args] of [['order_detail', { order_id: 1 }], ['data_list_clients', {}], ['account_show_infos', {}]]) {
+            const result = await client.callTool({ name, arguments: args });
+            assert.equal(result.isError, true, name + ' ' + status);
+            assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+            if (status >= 400) assert.match(result.content[0].text, new RegExp('HTTP ' + status));
+        }
+    }
+    assert.equal(redirected, false);
 });

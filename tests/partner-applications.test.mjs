@@ -68,6 +68,7 @@ test('Partner STDIO exposes the ten HTTP operations with the application token a
     t.after(() => client.close());
     try {
         await client.connect(transport);
+        assert.equal(client.getServerVersion().version, (await import('../package.json', { with: { type: 'json' } })).default.version);
     } catch (error) {
         throw new Error(`Partner STDIO failed to initialize.${startupErrors ? '\n' + startupErrors.trimEnd() : ''}`, { cause: error });
     }

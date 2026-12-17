@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { cleanEnv, buyerPath, protocols, start, rpc } from './buyer-http.mjs';
+import { assertBuyerGuide, cleanEnv, buyerPath, protocols, start, rpc } from './buyer-http.mjs';
 
 async function list(url, version) {
     const reply = await rpc(url, version, 'tools/list');
@@ -17,6 +17,17 @@ test('buyer and existing merchant/partner processes have disjoint routes and too
     }));
     const buyer = await start(t, 'buyer', port => ({ MCP_BUYER_PORT: port, PORT: new URL(merchant.base).port }));
     const url = buyer.base + buyerPath;
+    const health = await fetch(merchant.base + '/healthz');
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { status: 'ready' });
+    const home = await (await fetch(merchant.base + '/')).text();
+    for (const [role, path] of [['merchant', '/mcp'], ['partner', '/mcp/partner'], ['buyer', buyerPath]]) {
+        assert.ok(home.includes(`href="#${role}"`), 'Missing navigation for ' + role);
+        const section = home.split(`id="${role}"`)[1]?.split('</section>')[0];
+        assert.ok(section?.includes(`<code>https://mcp.kash.click${path}</code>`), 'Incorrect connection for ' + role);
+        if (role === 'partner') assert.ok(section.includes('href="https://kash.click/cash-register-software/mcp_partner/"'));
+        if (role === 'buyer') assert.ok(section.includes('href="https://kash.click/cash-register-software/mcp_buyer/"'));
+    }
     assert.deepEqual(await (await fetch(buyer.base + '/healthz')).json(), { service: 'kash-buyer', status: 'ok' });
     assert.equal((await rpc(merchant.base + buyerPath, protocols[0], 'tools/list')).status, 404);
     for (const path of ['/mcp', '/mcp/partner']) {
@@ -28,11 +39,11 @@ test('buyer and existing merchant/partner processes have disjoint routes and too
     assert.equal((await fetch(buyer.base + '/.well-known/oauth-protected-resource' + buyerPath)).status, 404);
 
     for (const version of protocols) {
-        const discovery = await rpc(url, version, version === protocols[0] ? 'initialize' : 'server/discover');
-        const { result } = await discovery.json();
+        const tools = await list(url, version);
+        const result = await assertBuyerGuide(url, version, tools, false);
         const info = version === protocols[0] ? result.serverInfo : result._meta['io.modelcontextprotocol/serverInfo'];
         assert.equal(info.name, 'kash-buyer');
-        const tools = await list(url, version);
+        assert.equal(info.version, (await import('../package.json', { with: { type: 'json' } })).default.version);
         const features = ['search_shops', 'get_shop', 'get_shop_catalog', 'get_shop_product'];
         assert.deepEqual(tools.map(tool => tool.name), ['buyer_get_capabilities', ...features]);
         for (const tool of tools) {

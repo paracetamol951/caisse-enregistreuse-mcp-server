@@ -1,3 +1,5 @@
+import { checkedWorkerResult, workerOutput } from './workerOutputs.js';
+import { readJson, readText, orderPage } from '../support/responseBody.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -152,9 +154,9 @@ type ToolConfig = {
     annotations?: ToolAnnotations;
 };
 
-async function workerResponse(response: Response, textOutput: boolean, emptyListOnNull: boolean): Promise<unknown> {
+async function workerResponse(response: Response, textOutput: boolean, emptyListOnNull: boolean, readOnly: boolean): Promise<unknown> {
     if (!response.ok) throw new KashReadError(response.status);
-    const text = await response.text();
+    const text = await readText(response);
     let data: unknown;
     try {
         data = JSON.parse(text);
@@ -163,8 +165,9 @@ async function workerResponse(response: Response, textOutput: boolean, emptyList
         if (textOutput && (contentType.includes('text/html') || contentType.includes('text/csv'))) return text;
     }
     // The legacy order worker returns JSON null for an empty date range.
-    if (emptyListOnNull && data === null) return [];
+    if (emptyListOnNull) return orderPage(data, response.headers);
     const json = data && typeof data === 'object' ? data as Record<string, unknown> : undefined;
+    if (!json && !readOnly) throw new Error('Unconfirmed Kash write.');
     if (!json || json.success === false || json.error) throw new KashReadError(422);
     return data;
 }
@@ -206,8 +209,13 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
             }
             if (policy.idempotency && !saleWrite) schema.idempotencyKey = saleIdempotencyKey;
 
+            const output = workerOutput(name);
             server.registerTool(name, {
+                ...(output ? { outputSchema: output } : {}),
                 ...config,
+                ...(name === 'account_edit' ? {
+                    description: 'Update the connected shop’s identity, receipt settings, tax defaults, delivery options and storefront preferences. Review changes with the merchant first. Integration credentials cannot be configured here.',
+                } : {}),
                 inputSchema: schema,
                 annotations: {
                     idempotentHint: readOnly,
@@ -229,7 +237,7 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
                 const { idempotencyKey: requestKey, ...input } = args;
                 const shopId = grant.shopId;
                 try {
-                    return await withKashOAuthWorker({
+                    const result = await withKashOAuthWorker({
                         shopId,
                         async call(method, workerPath, parameters) {
                             if (method !== policy.method || workerPath !== path) throw new Error('Unexpected Kash OAuth worker');
@@ -247,6 +255,8 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
                                 }));
                             }
                             const url = new URL(path, issuer);
+                            if (name === 'data_list_orders') parameters.set('cursor', parameters.get('cursor') ?? '');
+                            else if (name.startsWith('data_list_') && parameters.has('cursor')) throw new KashReadError(400);
                             parameters.delete('key');
                             parameters.set('shopID', shopId);
                             if (parameters.has('idboutique')) parameters.set('idboutique', shopId);
@@ -267,7 +277,7 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
                             const response = saleWrite ? await request.catch(() => null) : await request;
                             if (!response) return saleWriteError('network_outcome_unknown');
                             if (policy.scope === 'mailbox.send' && response.status === 403) {
-                                const refusal = await response.json().catch(() => null) as { error_code?: unknown } | null;
+                                const refusal = await readJson(response).catch(() => null) as { error_code?: unknown } | null;
                                 if (refusal?.error_code === 'paid_licence_required') {
                                     throw new KashMailboxLicenceRequired('Sending emails through the Kash API requires an active paid licence.');
                                 }
@@ -276,9 +286,10 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
                                 return saleWorkerResponse(response, policy.worker === 'cancelSale');
                             }
                             const textOutput = name === 'report_get' || input.format === 'csv' || input.format === 'html';
-                            return workerResponse(response, textOutput, name === 'data_list_orders');
+                            return workerResponse(response, textOutput, name === 'data_list_orders', readOnly);
                         },
                     }, () => handler(saleWrite ? args : input, {}));
+                    return output ? checkedWorkerResult(result, output, readOnly) : result;
                 } catch (error) {
                     if (error instanceof KashMailboxLicenceRequired) {
                         return { ...toolError(error.message), structuredContent: { code: 'paid_licence_required' } };

@@ -25,6 +25,12 @@ const box = z.enum(['inbox', 'sent']).describe('Use the mailbox that supplied th
 const folderId = z.union([inputId, z.literal(0), z.literal('0')]).describe('Folder ID, or 0 for the main inbox.');
 const folderName = z.string().trim().min(1).max(80).regex(/^[^\u0000-\u001f\u007f]+$/);
 const status = z.enum(['sending', 'sent', 'delivered', 'failed', 'bounced', 'spam_complaint']);
+// PHP serializes an empty status map as []. Normalize only that input before
+// validation so MCP can publish the object schema without an output transform.
+const sentStatuses = z.preprocess(
+    values => Array.isArray(values) && values.length === 0 ? {} : values,
+    z.partialRecord(status, count),
+);
 const line = z.string().nullable().optional();
 const requestKey = z.string().regex(/^[a-f0-9]{32,64}$/)
     .describe('Random 32 to 64 lowercase hexadecimal characters. Reuse this key and the same arguments to check the status after approval.');
@@ -128,7 +134,7 @@ export const mailboxTools: Record<string, MailboxTool> = {
                 sending_enabled: z.boolean(),
                 provisioned: z.boolean().optional(),
                 all: mailboxCounts, inbox: mailboxCounts,
-                sent: z.object({ total: count, statuses: z.record(status, count).or(z.tuple([])).transform((values) => Array.isArray(values) ? {} : values) }),
+                sent: z.object({ total: count, statuses: sentStatuses }),
             }),
         }),
     }),

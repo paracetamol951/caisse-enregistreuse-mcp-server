@@ -1,3 +1,5 @@
+import { acknowledgementSchema, checkedWorkerResult } from './support/workerOutputs.js';
+import { version } from './runtime.js';
 import { t } from './i18n/index.js';
 // __I18N_READY__
 ﻿// src/stdio.ts
@@ -70,7 +72,7 @@ export async function startApiKeyStdio() {
     const profile = /^kash_[a-f0-9]{64}$/.test(process.env.KASH_PARTNER_API_KEY ?? '') ? 'managedStdio' : 'stdio';
     const server = new McpServer({
         name: 'caisse-enregistreuse-api',
-        version: '1.2.0',
+        version,
     }, { instructions: guideInstructions(profile) });
     
 
@@ -109,6 +111,11 @@ export async function startApiKeyStdio() {
         }
 
         registeredToolNames.push(name);
+        const output = acknowledgementSchema(name);
+        if (output) {
+            return _registerTool(name, { ...meta, outputSchema: output.shape }, async (...args: unknown[]) =>
+                checkedWorkerResult(await handler(...args), output, false));
+        }
         return _registerTool(name, meta, handler);
     };
 

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "click.kash/kash-buyer",
+  "title": "Kash.click for shoppers in France",
+  "description": "Browse public shops in France. Pilot OAuth adds personal orders and carts. Pay on the shop site.",
+  "version": "1.4.1",
+  "websiteUrl": "https://kash.click/cash-register-software/mcp_buyer/",
+  "repository": {
+    "url": "https://github.com/paracetamol951/caisse-enregistreuse-mcp-server",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.kash.click/mcp/buyer"
+    }
+  ]
+}

@@ -1,7 +1,8 @@
+import { readJson } from '../support/responseBody.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { getSessionAuth } from '../context.js';
+import { getStdioShopId } from '../context.js';
 import type { KashOAuthGrant } from '../support/kashOAuthTools.js';
 
 export const cartQuoteToolName = 'calculate_cart';
@@ -129,7 +130,7 @@ async function requestCartQuote(
             case 400: return cartError('Kash rejected the cart arguments.');
             case 404: return cartError('Kash could not find a cart reference in the connected shop.');
             case 422: {
-                const error = (await response.json().catch(() => null))?.error?.code;
+                const error = (await readJson(response).catch(() => null))?.error?.code;
                 if (error === 'invalid_combination') return cartError('[invalid_combination] Check the selected pack or menu components and their required quantities.');
                 if (error === 'delivery_minimum') return cartError('[delivery_minimum] This cart is below the shop delivery minimum.');
                 if (error === 'unsupported_pricing') return cartError('[unsupported_pricing] Check the offers, delivery zone and pricing options in Kash.');
@@ -138,7 +139,7 @@ async function requestCartQuote(
         }
         if (!response.ok) return cartError('The Kash cart quote is temporarily unavailable.');
 
-        const data = outputSchema.parse(await response.json());
+        const data = outputSchema.parse(await readJson(response));
         return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
     } catch {
         return cartError('The Kash cart quote is temporarily unavailable.');
@@ -176,7 +177,7 @@ export function registerStdioCartQuoteTool(server: McpServer): boolean {
     if (!key || !/^kash_[a-f0-9]{64}$/.test(key)) return false;
 
     registerCartTool(server, async (input) => {
-        const shopId = getSessionAuth()?.SHOPID ?? process.env.SHOPID ?? process.env.MCP_SHOPID;
+        const shopId = getStdioShopId();
         if (!shopId || !/^[1-9][0-9]{0,18}$/.test(shopId)) {
             return cartError('Configure a Kash shop ID to quote carts.');
         }

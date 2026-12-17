@@ -5,8 +5,13 @@
 !src/buyer.ts
 !src/buyer/directory.ts
 !src/buyer/shops.ts
+!src/buyer/guide.ts
 !src/buyer/catalogue.ts
 !src/buyer/oauth.ts
 !src/buyer/orders.ts
 !src/buyer/cart.ts
 !src/support/mcpHttp.ts
+!src/support/taskGuide.ts
+!src/support/mcpDiscovery.ts
+
+!src/runtime.ts

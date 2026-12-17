@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "click.kash/kash-partner-application",
+  "title": "Kash.click for partner applications",
+  "description": "Use partner OAuth token exchange to read a catalog and submit drafts for merchant approval.",
+  "version": "1.4.1",
+  "websiteUrl": "https://kash.click/cash-register-software/mcp_partner/",
+  "repository": {
+    "url": "https://github.com/paracetamol951/caisse-enregistreuse-mcp-server",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.kash.click/mcp/partner"
+    }
+  ]
+}

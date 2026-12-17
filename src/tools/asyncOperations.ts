@@ -1,8 +1,9 @@
+import { readJson } from '../support/responseBody.js';
 import { createHash } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { getSessionAuth } from '../context.js';
+import { getStdioShopId } from '../context.js';
 import type { KashOAuthGrant } from '../support/kashOAuthTools.js';
 
 export const asyncOperationToolNames = {
@@ -87,6 +88,7 @@ const importResult = z.object({
     rows: z.array(z.record(z.string(), z.unknown())).max(200),
     nextAfter: z.number().int().nonnegative().nullable(),
 });
+const operationOutput = z.looseObject({ id: operationId, state: importResult.shape.state });
 const partInfo = z.object({
     part: z.number().int().positive(), rows: z.number().int().nonnegative(), size: z.number().int().positive(),
     sha256: z.string().regex(/^[a-f0-9]{64}$/),
@@ -106,8 +108,10 @@ const manifest = exportFile.omit({ contentBase64: true, part: true }).extend({
     parts: z.array(partInfo).min(2).max(32),
 });
 
-type OperationRequest = {
-    path: string;
+type OperationRequest = (
+    | { path: '/exports' | '/imports'; operationId?: never }
+    | { path: string; operationId: string }
+) & {
     scopes: readonly OperationScope[];
     expectedType?: string;
     part?: number;
@@ -143,7 +147,7 @@ export function asyncOperationScopes(name: string, args?: unknown): OperationSco
 
 function lookup(operationId: string, kind: 'import' | 'export', type?: keyof typeof exportScopes) {
     const expectedType = type ?? (kind === 'import' ? 'catalog' : 'sales');
-    return { path: '/operations/' + operationId, expectedType, scopes: exportScopes[expectedType] };
+    return { operationId, path: '/operations/' + operationId, expectedType, scopes: exportScopes[expectedType] };
 }
 
 function errorResult(text: string, authChallenge?: string): CallToolResult {
@@ -162,15 +166,18 @@ function registerTools(server: McpServer, send: Send, oauth: boolean): void {
         input: z.ZodObject<Shape, z.core.$strict>,
         handler: (args: z.infer<typeof input>) => Promise<CallToolResult>,
     ): void {
-        const writes = name === asyncOperationToolNames.confirmImport || name === asyncOperationToolNames.confirmCustomers;
+        // Queuing an export or preview persists work, even under a read scope.
+        const reads = name === asyncOperationToolNames.status || name === asyncOperationToolNames.result;
+        const appliesImport = name === asyncOperationToolNames.confirmImport || name === asyncOperationToolNames.confirmCustomers;
         const scopes = asyncOperationScopes(name);
         const tool = server.registerTool(name, {
             title,
             description,
             inputSchema: input.shape as z.ZodRawShape,
+            outputSchema: operationOutput,
             annotations: {
-                readOnlyHint: !writes,
-                destructiveHint: writes,
+                readOnlyHint: reads,
+                destructiveHint: appliesImport,
                 idempotentHint: true,
                 openWorldHint: false,
             },
@@ -214,7 +221,7 @@ function registerTools(server: McpServer, send: Send, oauth: boolean): void {
         'Queue this exact catalog preview only after the user explicitly approves its changes.',
         confirmInput.extend({ templateVersion: prepareInput.shape.templateVersion }),
         ({ operationId, previewToken, templateVersion }) => send({
-            path: '/operations/' + operationId + '/confirm',
+            operationId, path: '/operations/' + operationId + '/confirm',
             scopes: asyncOperationScopes(asyncOperationToolNames.confirmImport, { templateVersion }),
             expectedType: 'catalog', body: { previewToken },
         }));
@@ -222,7 +229,7 @@ function registerTools(server: McpServer, send: Send, oauth: boolean): void {
     register(asyncOperationToolNames.confirmCustomers, 'Apply a Kash customer import',
         'Queue this exact customer preview only after the user explicitly approves its changes.',
         confirmInput, ({ operationId, previewToken }) => send({
-            path: '/operations/' + operationId + '/confirm', scopes: ['customers.read', 'customers.write'],
+            operationId, path: '/operations/' + operationId + '/confirm', scopes: ['customers.read', 'customers.write'],
             expectedType: 'customers', body: { previewToken },
         }));
 
@@ -286,9 +293,12 @@ async function requestOperation(
             return errorResult('The Kash partner API is temporarily unavailable. Check the operation status before retrying.');
         }
 
-        const reply = envelope.parse(await response.json()).data;
+        const reply = envelope.parse(await readJson(response)).data;
+        if (request.operationId !== undefined && reply.id !== request.operationId) {
+            return errorResult('Kash returned a different operation. Check the requested operation before retrying.');
+        }
         if (request.result !== 'export') {
-            const data = request.result === 'import' ? importResult.parse(reply) : reply;
+            const data = request.result === 'import' ? importResult.parse(reply) : operationOutput.parse(reply);
             return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
         }
 
@@ -343,7 +353,7 @@ export function registerStdioAsyncOperationTools(server: McpServer): string[] {
     if (!key || !/^kash_[a-f0-9]{64}$/.test(key)) return [];
 
     registerTools(server, async (request) => {
-        const shopId = getSessionAuth()?.SHOPID ?? process.env.SHOPID ?? process.env.MCP_SHOPID;
+        const shopId = getStdioShopId();
         if (!shopId || !/^[1-9][0-9]{0,18}$/.test(shopId)) {
             return errorResult('Configure a Kash shop ID to use partner operations.');
         }

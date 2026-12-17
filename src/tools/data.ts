@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z, ZodTypeAny } from 'zod';
 import { get } from '../support/http.js';
@@ -11,6 +12,7 @@ type InferFromShape<S extends Record<string, ZodTypeAny>> = z.infer<z.ZodObject<
 
 /** Entrées communes à toutes les listes */
 const CommonShape = {
+    cursor: z.string().min(1).max(2048).optional().describe('Only pass nextCursor returned by this JSON list. Keep the same filters.'),
     format: z.enum(['json', 'csv', 'html']).default('json').describe("Response format: 'json' (default), 'csv', or 'html'"),
 } satisfies Record<string, ZodTypeAny>;
 
@@ -19,6 +21,7 @@ const getOrderShape = {
 } satisfies Record<string, ZodTypeAny>;
 
 const getOrdersShape = {
+    cursor: z.string().min(1).max(96).optional().describe('Use nextCursor from the preceding page with identical dates and filters.'),
     validatedOrders: z.boolean().describe('true to fetch validated orders, false for pending/quotes'),
     from_date_ISO8601: z.string().datetime({ offset: true }).describe('Start of date range in ISO 8601 with Z or a UTC offset (e.g. 2024-01-01T00:00:00+01:00)'),
     to_date_ISO8601: z.string().datetime({ offset: true }).describe('End of date range in ISO 8601 with Z or a UTC offset (e.g. 2024-01-31T23:59:59+01:00)'),
@@ -48,12 +51,25 @@ function safeStringify(value: any, space = 2, maxLen = 4000) {
         return `[unstringifiable: ${(e as Error).message}]`;
     }
 }
-function structData(data: any) {
-    // on ne touche PAS à structuredContent (c’est ce que ChatGPT utilise)
-    const light = Array.isArray(data)
-        ? data.slice(0, 5000)//.map(({ id, nom, email, tel, ...r }) => ({ id, nom, email, tel }))
-        : data;
+// Legacy workers without server-side paging return one bounded snapshot. Refuse to
+// splice a changed export into an earlier page, even if its length is unchanged.
+export function snapshotPage(data: unknown, cursor?: string) {
+    if (!Array.isArray(data)) {
+        if (cursor) throw new Error('Invalid list cursor.');
+        return data;
+    }
+    if (!cursor && data.length <= 1000) return data;
+    const digest = createHash('sha256').update(JSON.stringify(data)).digest('base64url');
+    const offset = cursor ? Number(cursor.split('.')[1]) : 0;
+    if (cursor && (!Number.isSafeInteger(offset) || offset <= 0 || offset >= data.length
+        || cursor !== 'snapshot.' + offset + '.' + digest)) throw new Error('List changed or invalid cursor. Restart this list.');
+    const end = offset + 1000;
+    const page = data.slice(offset, end);
+    return end >= data.length ? page : { data: page, partial: true, nextCursor: 'snapshot.' + end + '.' + digest };
+}
 
+function structData(data: any) {
+    const light = data;
     const maxLength = 40000;
     const preview =
         typeof light === 'string'
@@ -66,7 +82,7 @@ function structData(data: any) {
                 ? data
                 : { data: data };
     return {
-        content: [{ type: 'text', text: preview }],
+        content: [{ type: 'text', text: data?.partial === true ? 'Partial list. Pass structuredContent.nextCursor as cursor.\n' + preview : preview }],
         structuredContent: wrapped,
     };
 }
@@ -86,7 +102,7 @@ function registerSimple(
             inputSchema: CommonShape, // ZodRawShape,
             annotations: { readOnlyHint: true }
         },
-        async ({ format }: CommonArgs, ctx: Ctx) => {
+        async ({ format, cursor }: CommonArgs, ctx: Ctx) => {
             try {
                 // The old courier export is OAuth-only. Never put a managed key in its URL.
                 const couriers = toolName === 'data_list_delivery_men' && !getKashOAuthWorker();
@@ -94,12 +110,13 @@ function registerSimple(
                 if (couriers && (format !== 'json' || !/^kash_[a-f0-9]{64}$/.test(apiKey))) {
                     return { isError: true, content: [{ type: 'text', text: 'Use JSON and a managed key with settings.read to list couriers over STDIO.' }] };
                 }
+                const local = cursor?.startsWith('snapshot.') ? cursor : undefined;
                 const data = await get(path, {
-                    idboutique: shopId, key: apiKey, format,
+                    idboutique: shopId, key: apiKey, format, cursor: local ? undefined : cursor,
                     ...(toolName === 'data_list_products' && format === 'json' ? { includeStockDetails: 1 } : {}),
                 });
 
-                return structData(data);
+                return structData(snapshotPage(data, local));
             } catch (e) {
                 if (getKashOAuthWorker()) throw e;
                 if (toolName === 'data_list_delivery_men') return {
@@ -110,7 +127,7 @@ function registerSimple(
                 // renvoyer un message "propre" plutôt que laisser l’exception devenir un 424
                 return {
                     content: [{ type: 'text', text: `Erreur pendant la préparation de la réponse: ${(e as Error).message}` }],
-                    is_error: true,
+                    isError: true,
                 };
             }
         }
@@ -154,9 +171,9 @@ export function registerDataTools(server: McpServer | any) {
             inputSchema: getOrdersShape, // ZodRawShape,
             annotations: { readOnlyHint: true }
         },
-        async ({ validatedOrders, from_date_ISO8601, to_date_ISO8601, filterDeliveryMethod }: getOrdersArgs, ctx: Ctx) => {
+        async ({ validatedOrders, from_date_ISO8601, to_date_ISO8601, filterDeliveryMethod, cursor }: getOrdersArgs, ctx: Ctx) => {
             const { shopId, apiKey } = resolveAuth(undefined, ctx);
-            const data = await get('/workers/getOrders.php', { idboutique: shopId, key: apiKey, validatedOrders, from_date_ISO8601, to_date_ISO8601, filterDeliveryMethod });
+            const data = await get('/workers/getOrders.php', { idboutique: shopId, key: apiKey, validatedOrders, from_date_ISO8601, to_date_ISO8601, filterDeliveryMethod, cursor });
 
             return structData(data);
             //return { content, structuredContent: isText ? undefined : data };

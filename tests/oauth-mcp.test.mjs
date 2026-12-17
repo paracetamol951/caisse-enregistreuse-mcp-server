@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import express from 'express';
 import { Client as ModernClient, StreamableHTTPClientTransport as ModernHttpTransport } from '@modelcontextprotocol/client';
 import { mountKashOAuthMcp } from '../src/support/kashOAuthMcp.ts';
+import { workerOutput } from '../src/support/workerOutputs.ts';
 import { calls as detailedCalls, dates as reportDates, pdfBytes, pdfHeaders } from './detailed-reads-fixtures.mjs';
 import { merchantCases } from './merchant-writes-fixtures.mjs';
 
@@ -16,6 +17,24 @@ function assertPortablePatterns(schema, path) {
         assertPortablePatterns(value, path + '.' + key);
     }
 }
+
+test('mailbox_get publishes a JSON object and normalizes only the empty PHP array', () => {
+    const schema = workerOutput('mailbox_get');
+    const sent = schema.toJSONSchema().properties.mailbox.properties.sent;
+    assert.equal(sent.properties.statuses.type, 'object');
+    const counts = { total: 0, unread: 0 };
+    const response = (statuses, total = 0) => ({ mailbox: {
+        address: null, sender_address: null, sending_enabled: false,
+        all: counts, inbox: counts, sent: { total, statuses },
+    } });
+    assert.deepEqual(schema.parse(response([])), response({}));
+    assert.deepEqual(schema.parse(response({})), response({}));
+    const partial = response({ delivered: 2, bounced: 1 }, 3);
+    assert.deepEqual(schema.parse(partial), partial);
+    for (const invalid of [null, undefined, [1], { unknown: 1 }, { sent: -1 }, { sent: 1.5 }, { sent: '1' }]) {
+        assert.equal(schema.safeParse(response(invalid)).success, false);
+    }
+});
 
 let legacyTools;
 const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools over ${protocolVersion}`, async () => {
@@ -339,6 +358,8 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             }
             const mailboxReply = mailboxResponses.get(target.pathname.slice('/workers/'.length, -'.php'.length));
             if (mailboxReply) return Response.json({ success: true, ...mailboxReply }, { status: workerStatus });
+            if (target.pathname === '/workers/addPaymentMethod.php') return Response.json({ success: true, result: 'OK', ID: '12' });
+            if (target.pathname === '/workers/editShop.php') return Response.json({ success: true, result: 'OK' });
             return Response.json({ shop: parameters.get('shopID') }, { status: workerStatus });
         }
         products++;
@@ -526,6 +547,8 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.deepEqual(toolByName.stock_receive.securitySchemes, [{ type: 'oauth2', scopes: ['catalog.read', 'catalog.write'] }]);
         assert.equal(toolByName.stock_receive.annotations.readOnlyHint, false);
         assert.equal(toolByName.stock_receive.annotations.destructiveHint, true);
+        assert.equal(toolByName.purchase_order_receive.annotations.destructiveHint, true);
+        assert.doesNotMatch(toolByName.account_edit.description, /PayPal|PrestaShop|Yavin|Viva/i);
         assert.deepEqual(toolByName.purchase_capabilities.securitySchemes, [{ type: 'oauth2', scopes: [] }]);
         for (const [name, scopes] of Object.entries(productionAndDispatchScopes)) {
             assert.deepEqual(toolByName[name].securitySchemes, [{ type: 'oauth2', scopes }], name);
@@ -806,7 +829,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             assert.deepEqual((await response.json()).result.structuredContent, { data: expected });
             assert.deepEqual(workerCalls.splice(0), [{
                 path: '/workers/getOrders.php', method: 'GET', ref: shopReference, idempotencyKey: undefined,
-                values: { idboutique: '31', shopID: '31', ...range, validatedOrders: String(validatedOrders) },
+                values: { idboutique: '31', shopID: '31', ...range, cursor: '', validatedOrders: String(validatedOrders) },
             }]);
         }
         workerStatus = 503;
@@ -1127,7 +1150,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         saleReply = undefined;
 
         const payment = await toolsCall('payment_mode_add', { title: 'Cash', type: 'Cash', cashboxLock: 8 });
-        assert.deepEqual((await payment.json()).result.structuredContent, { shop: '31' });
+        assert.deepEqual((await payment.json()).result.structuredContent, { success: true, result: 'OK', ID: '12' });
         assert.deepEqual(workerCalls.splice(0), [{
             path: '/workers/addPaymentMethod.php', method: 'POST', ref: shopReference, idempotencyKey: undefined,
             values: { shopID: '31', 'data[title]': 'Cash', 'data[type]': 'Cash', 'data[cashboxLock]': '8' },
@@ -1144,7 +1167,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             values: { idboutique: '31', shopID: '31', format: 'csv' },
         }]);
         const update = await toolsCall('account_edit', { shopName: 'Boutique', yavinSecret: 'ignored' });
-        assert.deepEqual((await update.json()).result.structuredContent, { shop: '31' });
+        assert.deepEqual((await update.json()).result.structuredContent, { success: true, result: 'OK' });
         assert.deepEqual(workerCalls.splice(0), [{
             path: '/workers/editShop.php', method: 'POST', ref: shopReference, idempotencyKey: undefined,
             values: { shopID: '31', 'data[shopName]': 'Boutique' },
@@ -1166,6 +1189,11 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
                 values: method === 'GET' ? { ...values, shop_id: '31' } : { ...values, shopID: '31' },
             }]);
             assert.ok(result.structuredContent);
+            if (name === 'mailbox_get') {
+                assert.equal(toolByName[name].outputSchema.properties.mailbox.properties.sent.properties.statuses.type, 'object');
+                assert.deepEqual(result.structuredContent.mailbox.sent, { total: 0, statuses: {} });
+                assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+            }
             if (name === 'mailbox_get_message') {
                 assert.deepEqual(result.structuredContent.message, {
                     ...inboxMessage, text_body: 'Hello', text_truncated: false, has_html_body: true, attachment_count: 1,

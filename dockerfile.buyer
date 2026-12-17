@@ -2,8 +2,8 @@ FROM node:24-alpine AS builder
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.json ./
 RUN npm ci --no-audit --no-fund
-COPY src/support/mcpHttp.ts ./src/support/
-COPY src/buyer.ts ./src/
+COPY src/support/mcpHttp.ts src/support/taskGuide.ts src/support/mcpDiscovery.ts ./src/support/
+COPY src/runtime.ts src/buyer.ts ./src/
 COPY src/buyer/ ./src/buyer/
 RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 

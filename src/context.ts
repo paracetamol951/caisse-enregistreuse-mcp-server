@@ -21,7 +21,7 @@ type RequestSession = {
 
 const asyncLocalStore = new AsyncLocalStorage<RequestSession>();
 
-const GLOBAL_SESSION: { auth?: AuthState } = {};
+const GLOBAL_SESSION: { auth?: AuthState; loggedOut?: boolean } = {};
 
 export function runWithSession<T>(sessionId: string, fn: () => T): T {
     return asyncLocalStore.run({ sessionId }, fn);
@@ -47,6 +47,7 @@ export function setSessionAuth(a: AuthState): void {
         session.auth = a;
         saveSessionAuth(session.sessionId, a).catch(() => { });
     } else {
+        GLOBAL_SESSION.loggedOut = false;
         GLOBAL_SESSION.auth = a;
     }
 }
@@ -61,8 +62,15 @@ export function clearSessionAuth(): void {
         delete session.auth;
         deleteSessionAuth(session.sessionId).catch(() => { });
     } else {
+        GLOBAL_SESSION.loggedOut = true;
         delete GLOBAL_SESSION.auth;
     }
+}
+
+// An explicit STDIO logout must also disable credentials captured at startup.
+export function getStdioShopId(): string | undefined {
+    if (GLOBAL_SESSION.loggedOut) return undefined;
+    return getSessionAuth()?.SHOPID ?? process.env.SHOPID ?? process.env.MCP_SHOPID;
 }
 
 export function resolveAuth(
@@ -73,6 +81,7 @@ export function resolveAuth(
     const oauth = getKashOAuthWorker();
     if (oauth) return { shopId: oauth.shopId, apiKey: '' };
 
+    if (!getCurrentSession() && GLOBAL_SESSION.loggedOut) throw new Error('Signed out. Sign in again to use this tool.');
     const sessionAuth = ctx?.auth ?? getSessionAuth();
 
     const shopId =

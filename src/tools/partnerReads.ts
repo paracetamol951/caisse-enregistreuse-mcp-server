@@ -1,3 +1,4 @@
+import { readJson } from '../support/responseBody.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -122,16 +123,17 @@ async function requestRead(
             case 422: return readError('invalid_arguments', 'Kash rejected the arguments. Check the dates and references.');
         }
         if (!response.ok) return unavailable();
-        const data = request.output.parse(await response.json());
+        const data = request.output.parse(await readJson(response));
         return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
     } catch {
         return unavailable();
     }
 }
 
-function registerPartnerReadTools(server: McpServer, run: RunRead, oauth: boolean): void {
+function registerPartnerReadTools(server: McpServer, run: RunRead, oauth: boolean, enabledTools?: ReadonlySet<string>): void {
     const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
     const security = (scope: ReadScope) => oauth ? { _meta: { securitySchemes: [{ type: 'oauth2', scopes: [scope] }] } } : {};
+    if (enabledTools && !enabledTools.has(salesSummaryToolName)) return;
     const sales = server.registerTool(salesSummaryToolName, {
         title: 'Read Kash sales summary',
         description: 'Get shop sales totals and breakdowns for an inclusive range of Kash business dates. Monetary amounts are decimal strings in the reported currency.',
@@ -146,6 +148,7 @@ function registerPartnerReadTools(server: McpServer, run: RunRead, oauth: boolea
     }, salesSummaryScope));
     sales.inputSchema = salesInput;
 
+    if (enabledTools && !enabledTools.has(invoiceDocumentsToolName)) return;
     const invoice = server.registerTool(invoiceDocumentsToolName, {
         title: 'List Kash invoice documents',
         description: 'List available invoice documents and linked credit notes in the connected shop. Accounting transmission details require additional permission. This read does not send documents.',
@@ -159,7 +162,8 @@ function registerPartnerReadTools(server: McpServer, run: RunRead, oauth: boolea
 
 export function registerOAuthPartnerReadTools(
     server: McpServer,
-    { grant, issuer, serviceToken, challenge }: {
+    { grant, issuer, serviceToken, challenge, enabledTools }: {
+        enabledTools?: ReadonlySet<string>;
         grant?: KashOAuthGrant;
         issuer: string;
         serviceToken: string;
@@ -176,15 +180,15 @@ export function registerOAuthPartnerReadTools(
             Authorization: 'Bearer ' + serviceToken,
             'X-Kash-Mcp-Token-Ref': grant.tokenRef,
         }, reconnect);
-    }, true);
+    }, true, enabledTools);
 }
 
 export function registerStdioPartnerReadTools(server: McpServer): boolean {
     const key = process.env.KASH_PARTNER_API_KEY;
     if (!key || !/^kash_[a-f0-9]{64}$/.test(key)) return false;
     registerPartnerReadTools(server, async (request) => {
-        const { getSessionAuth } = await import('../context.js');
-        const shopId = getSessionAuth()?.SHOPID ?? process.env.SHOPID ?? process.env.MCP_SHOPID;
+        const { getStdioShopId } = await import('../context.js');
+        const shopId = getStdioShopId();
         if (!shopId || !shopIdPattern.test(shopId)) {
             return readError('missing_shop', 'Configure a Kash shop ID to read this data.');
         }

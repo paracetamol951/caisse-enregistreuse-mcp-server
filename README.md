@@ -1,26 +1,141 @@
-[![smithery badge](https://smithery.ai/badge/paracetamol951/kash)](https://smithery.ai/servers/paracetamol951/kash)
-
 # 🧾 Kash MCP Server
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Live Demo](https://img.shields.io/badge/Demo-online-brightgreen.svg)](https://mcp.kash.click)
 [![GitHub Stars](https://img.shields.io/github/stars/paracetamol951/caisse-enregistreuse-mcp-server?style=social)](https://github.com/paracetamol951/caisse-enregistreuse-mcp-server/stargazers)
 [![npm](https://img.shields.io/npm/v/caisse-enregistreuse-mcp-server)](https://www.npmjs.com/package/caisse-enregistreuse-mcp-server)
+[![smithery badge](https://smithery.ai/badge/paracetamol951/kash)](https://smithery.ai/servers/paracetamol951/kash)
+
+Use the official [Kash](https://kash.click) [Model Context Protocol](https://modelcontextprotocol.io) server to **run a shop**, **integrate a partner application** or **shop as a customer**. Start with the role you want your assistant to act in.
+
+## Choose a connection
+
+Copy the **full URL** for your role into your MCP client. [mcp.kash.click](https://mcp.kash.click/) is the connection chooser. Each URL below has its own tools and authorization.
+
+| Role and task | Hosted MCP URL | Access | Tools in this build |
+| --- | --- | --- | --- |
+| [Merchant · Manage my business](#merchant-connection) | `https://mcp.kash.click/mcp` | Merchant OAuth for one shop | 217, including the hosted mailbox |
+| [Partner · Connect my application](#partner-application-tools) | `https://mcp.kash.click/mcp/partner` | Registered partner app with merchant consent and token exchange | 10 tools for the application’s shop and environment |
+| [Shopper · Find a shop or prepare a cart](#buyer-service) | `https://mcp.kash.click/mcp/buyer` | Public browsing in France, with optional shopper OAuth at participating shops | 5 public tools, 13 in total with the pilot enabled |
+
+### First read-only request
+
+After connecting, try one of these prompts. The JSON is the `params` object for MCP `tools/call`. In a chat client, use the prompt alone.
+
+| Role | Example prompt | `tools/call` parameters |
+| --- | --- | --- |
+| Merchant | Which shop am I connected to, what currency does it use and what can I do? | `{"name":"shop_get_capabilities","arguments":{}}` |
+| Partner developer | Show five products and their IDs in my TEST shop. | `{"name":"partner_list_products","arguments":{"limit":5}}` |
+| Shopper | Which shopping features are enabled on this server? | `{"name":"buyer_get_capabilities","arguments":{}}` |
+
+Use `tools/list` to check the connected server’s actual tools and input schemas. A listed tool can still require consent. Keep OAuth tokens, API keys, passwords and browser sign-in codes out of prompts and tool arguments. Confirm the exact change before any write.
+
+[Run the HTTP services](#self-hosted-http) · [OAuth discovery](#-api-endpoints) · [Local checks](#verify-a-checkout) · [Kash setup guides](https://kash.click/cash-register-software/mcp/)
+
+## Merchant connection
+
+Use `/mcp` for staff managing stock, orders, payments, customers and reports. Follow the [merchant guide](https://kash.click/cash-register-software/mcp/#mcp-access) to sign in as a shop administrator, select the shop and approve the permissions you need. Start with `shop_get_capabilities` to check the shop, business day and available actions.
+
+- **Hosted OAuth** supports the full [merchant tool catalog](#-available-tools). See [permissions and client setup](#merchant-oauth).
+- **Local STDIO** offers 45 base tools, plus 155 additional tools when a managed key is configured in `KASH_PARTNER_API_KEY`. This key belongs to the merchant. In base STDIO, check the shop with `account_show_infos` after signing in. See [merchant STDIO setup](#merchant-stdio).
+
+Try “Which products are running low, and which of them are already on a supplier order?” For more ideas, see [merchant examples](#merchant-examples).
+
+## Partner application tools
+
+Use `/mcp/partner` when you build software that acts with a merchant’s permission. A booking app can submit an open draft and follow its status. The merchant validates the order and takes payment. Each connection belongs to one app, shop and environment.
+
+1. [Register your application](https://kash.click/cash-register-software/partnerAppPublisher/) and start in **TEST**. Follow the [partner OAuth flow](https://kash.click/cash-register-software/api_partner_oauth/) with PKCE S256. Request `catalog.read` for the first example.
+2. Check `environment`, `shop_id` and `scope` on the HTTP token response. Choose the [hosted exchange](#partner-token-exchange) or [partner STDIO](#partner-stdio) below. The connection supplies the shop ID. Leave it out of tool arguments.
+3. Call `partner_list_products`. To create and track drafts, include both `orders.drafts.create` and `orders.drafts.read` in the grant. Use the [partner guide with ten examples](https://kash.click/cash-register-software/mcp_partner/) to test creation and recovery before moving to production.
+
+### Partner token exchange
+
+Your backend sends a `POST` to `https://kash.click/oauth/partner/token` in TEST or `https://kash.click/oauth/partner/production/token` in production. Authenticate with the registered application's `client_secret_basic` credentials and send these fields as `application/x-www-form-urlencoded`.
+
+| Field | Value |
+|---|---|
+| `grant_type` | `urn:ietf:params:oauth:grant-type:token-exchange` |
+| `subject_token_type` | `urn:ietf:params:oauth:token-type:access_token` |
+| `subject_token` | Current access token for the partner HTTP API |
+| `resource` | `https://mcp.kash.click/mcp/partner` |
+| `scope` | Optional space-separated subset of the source token's permissions |
+
+Present the returned MCP access token as a Bearer token on `https://mcp.kash.click/mcp/partner`. The exchange issues no refresh token. Repeat it after renewing the HTTP token. The hosted token expires no later than its source, and revoking the connection immediately invalidates it. Both transports see the same orders, cursors and webhook subscriptions for that connection. Hosted setup requires the Kash OAuth token exchange migration on the PHP service. For a self-hosted deployment, use the configured MCP resource followed by `/partner`.
+
+### Partner STDIO
+
+Give a dedicated process `KASH_PARTNER_OAUTH_ACCESS_TOKEN` and `KASH_PARTNER_OAUTH_SHOP_ID` from the same **HTTP** token response. Start `node build/cli.js` from a [built checkout](#install-from-source) with a private environment. Setting either variable selects partner mode and requires both. Restart after renewing the HTTP token. For a custom issuer, set `KASH_PARTNER_OAUTH_ISSUER` to its Kash HTTPS origin.
+
+### Partner permissions and recovery
+
+| MCP tool | HTTP operation under `/api/partner/v1` | OAuth permission |
+|---|---|---|
+| `partner_list_products` | `GET /products` | `catalog.read` |
+| `partner_get_sales_summary` | `GET /reports/sales-summary` | `sales.summary.read` |
+| `partner_create_draft_order` | `POST /orders/drafts` | `orders.drafts.create` |
+| `partner_list_draft_orders` | `GET /orders/drafts` | `orders.drafts.read` |
+| `partner_get_draft_order` | `GET /orders/drafts/{id}` | `orders.drafts.read` |
+| `partner_find_draft_order` | `GET /orders/drafts/by-external-reference` | `orders.drafts.read` |
+| `partner_list_draft_order_changes` | `GET /orders/drafts/changes` | `orders.drafts.read` |
+| `partner_list_order_webhook_subscriptions` | `GET /webhook-subscriptions` | `orders.drafts.events.subscribe` |
+| `partner_subscribe_order_webhooks` | `POST /webhook-subscriptions` | `orders.drafts.events.subscribe` |
+| `partner_unsubscribe_order_webhooks` | `DELETE /webhook-subscriptions/{id}` | `orders.drafts.events.subscribe` |
+
+- **Sales.** The merchant chooses the reporting period at consent. The share expires ten minutes later.
+- **Drafts.** If the connection drops, ask “Find RESA-450 by external reference and show its status without creating another draft.” Use `partner_find_draft_order` first. For a retry, keep the same `idempotency_key`, `external_id` and lines. A replay returns `replayed: true`. If the outcome remains uncertain, check with the merchant before trying another reference.
+- **Synchronization.** Read the changes journal without a cursor before listing orders. Resume from that checkpoint and save `pagination.next_cursor` after processing each page. On `cursor_expired`, take a new checkpoint and reread the list. Tool errors can carry a code under `_meta["kash.click/error"].code`.
+- **Webhooks.** Request the subscription permission separately. Set `confirm: true` only after approval of the destination or subscription to disable. Retrieve the signing secret from the HTTP API by posting the same URL from your backend. TEST deliveries appear in **Test mode → Simulated messages**.
+
+## Buyer service
+
+Use `/mcp/buyer` to shop with a participating merchant in France. Anyone can browse the public directory and catalogs without an account. The optional [ChatGPT shopper pilot](https://kash.click/cash-register-software/mcp_buyer/) adds access to personal online orders and takeaway carts.
+
+| Access | MCP tools | What to check |
+| --- | --- | --- |
+| Public | `buyer_get_capabilities` | Read `structuredContent.features` to see which tools this deployment enables. |
+| Public | `search_shops`, `get_shop` | Find a shop and follow its public `shop_id` to its profile, online ordering hours and storefront link. |
+| Public | `get_shop_catalog`, `get_shop_product` | Compare products, prices and options. A hidden price is unknown. |
+| Shopper OAuth | `buyer_get_connection` | Verify the authorized shop, granted permissions, expiry and link to manage access. |
+| `buyer.orders.read` | `list_my_orders`, `get_my_order` | Read this shopper’s online orders at that shop. Use the returned `order_ref` for details. |
+| `buyer.cart.prepare` | `prepare_cart`, `get_cart`, `update_cart`, `get_checkout_link` | Prepare and review a private takeaway cart, then continue on the shop website. |
+| Both shopper permissions | `reorder_to_cart` | Rebuild a cart from a past order. Review unavailable items, changed prices and options. |
+
+### Try the shopper journey
+
+1. **Browse anonymously.** Ask “Find three shops in Lyon taking takeaway orders now and show their online stores.” For a direct call, use `{"name":"search_shops","arguments":{"city":"Lyon","service":"emporter","open_now":true,"limit":3}}`. Hours refer to online ordering in local time. A distance can be based on the town center.
+2. **Connect one shop.** For personal actions, sign in through the Kash window with Google when offered or an email code. Link the customer account if prompted, then approve the selected actions. The pilot accepts ChatGPT’s registered client identity. Shops stay separate even when they share the same customer email. Reconnect to change shops. An optional `shop_id` on a private tool only checks the expected shop.
+3. **Review the cart.** Ask “Rebuild my last order as a takeaway cart and show me what changed.” Reuse the same `request_id` if creation was interrupted. Read the latest cart before an update, which replaces all lines. A cart expires within 24 hours of its last change.
+4. **Continue on the storefront.** On request, use the reviewed `cart_ref` and `version` to obtain a single-use link valid for up to 15 minutes. Give the shopper the complete `checkout_url`, including its fragment, and the expiry time. Keep the link private and let the shopper open it, sign in and confirm the import. The shopper places the order and pays on the storefront. No buyer tool submits orders, reserves stock or processes payments.
+
+See [buyer service configuration, cache and isolation tests](doc/buyer-mcp.md) for running the separate HTTP process. The buyer service has no STDIO entry point.
+
+## Find the right tool
+
+All three connections publish a **built-in task guide**. Use `resources/list` to discover the pages or call `resources/read` with `{"uri":"kash://guide/start"}`. Open only the topic you need. The same start URI returns a different index on each connection. Keep any local copies separate by connection and refresh them when reconnecting.
+
+The guides contain static instructions and example requests. Reading them without credentials requires no shop data. A guide describes registered tools, while the connected user’s permissions determine which calls can succeed. Check the live schema before acting. Clients without resource support can use the [agent guide](SKILL.md) and the [merchant](#-available-tools), [partner](#partner-permissions-and-recovery) or [shopper](#buyer-service) tables.
+
+| I need to… | Read on an eligible connection | Decision |
+| --- | --- | --- |
+| Receive a delivery | `kash://guide/receiving` | [Use the supplier order when one exists](doc/purchases.md). For a direct receipt, choose one posting route. |
+| Plan restocking | `kash://guide/inventory` | [Compare stock and thresholds](doc/inventory.md) and review expected deliveries before ordering. |
+| Save or validate a sale | `kash://guide/sales` | [Save the quote or open order](doc/merchant-writes.md), then [validate](doc/sales-lifecycle.md) only if requested. |
+| Explain a balance | `kash://guide/payments` | [Reconcile invoices, payments and credits](doc/merchant-reads.md#explain-a-balance) before recording a payment. |
+| Plan an event or book a customer | `kash://guide/timeline` or `kash://guide/agenda` | [Activity events](doc/timeline.md) annotate the timeline. [Appointments](doc/agenda.md) book a slot and create a linked order. |
+| Integrate as a publisher | `kash://guide/application`, `kash://guide/drafts` or `kash://guide/webhooks` | [Check consent and the shop](#partner-application-tools) before submitting or reconciling a draft. |
+| Find shops or products | `kash://guide/shops` or `kash://guide/catalog` | Start with `buyer_get_capabilities`. Public browsing requires no sign-in. |
+| Review my orders or prepare a cart | `kash://guide/connection`, `kash://guide/orders`, `kash://guide/cart` or `kash://guide/checkout` | These topics appear only with the [shopper pilot](#buyer-service). Verify consent with `buyer_get_connection` before using personal tools. |
+
+For the HTTP API, browse the [operation index](https://kash.click/api-index.json). The [API catalog](https://kash.click/api-catalog.json) contains discovery links. An HTTP operation may have a different name or availability in MCP.
+
+The packaged `manifest.template.json` is a historical template for legacy integrations. Refer to [OAuth discovery](#-api-endpoints) and the connected server’s `tools/list` for current integrations.
+
+## Merchant examples
 
 [![Kash MCP](./ChatGPT-MCP.png)](https://www.youtube.com/watch?v=PpkrUfEy4ns)
 
-**Kash MCP Server** is the official [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for **[Kash](https://kash.click)** — a free, cloud-based POS, invoicing, CRM and webshop platform trusted by thousands of merchants since 2011.
-
-Connect your Kash account to **Claude, ChatGPT, n8n** or another MCP client. Ask it to review sales, receive supplier deliveries or add events to your activity timeline.
-
-> 🟢 Hosted server: [https://mcp.kash.click](https://mcp.kash.click)  
-> 📖 Full documentation: [kash.click/cash-register-software](https://kash.click/cash-register-software/)
-
----
-
-## ✨ What you can do
-
-Example requests for a connected account
+Try these requests with a connected merchant account.
 
 ```
 "Record a sale of 2 coffees and 1 croissant at table 84"
@@ -38,52 +153,6 @@ Example requests for a connected account
 "Record the card payment for order #1042"
 "Add a Large size option to the Size variation"
 ```
-
----
-
-## Choose a connection
-
-| Connection | Setup | Registered tools in this build |
-| --- | --- | --- |
-| Merchant OAuth | Connect to [`/mcp`](https://mcp.kash.click/mcp) and choose a shop and permissions in Kash. | 217, including the managed tools and hosted mailbox |
-| Merchant STDIO | Set `SHOPID` and `APIKEY` for the base tools. Set `KASH_PARTNER_API_KEY` to a managed key for the additional tools. | 45 base tools, plus 155 with the managed key variable |
-| Publisher application | Use [`/mcp/partner`](https://mcp.kash.click/mcp/partner) or a dedicated [partner STDIO process](#partner-application-tools). | 10 tools for the application’s own integration |
-
-Use MCP `tools/list` to check the exact names and input schemas on the server you connected to. Registration does not guarantee authorization. Permissions, shop settings and the operator’s role determine what each call can do. An older deployment can expose a different catalog.
-
-### Buyer service
-
-Run `npm run start:buyer` in a separate environment without merchant or partner credentials. The process listens on `127.0.0.1:8788/mcp/buyer` by default. Use `search_shops` and `get_shop` to browse the public French directory, then `get_shop_catalog` and `get_shop_product` to find items, display prices and options. Confirm current prices and availability on the shop website. `buyer_get_capabilities` lists the enabled features. See [buyer setup, cache and isolation tests](doc/buyer-mcp.md).
-
-The optional buyer OAuth pilot adds `buyer_get_connection` to inspect the authorized shop, permissions and expiry. With `buyer.orders.read`, buyers can use `list_my_orders` and `get_my_order` to consult their own online orders at that shop. With `buyer.cart.prepare`, buyers can prepare, review and edit private takeaway carts and request a single-use `get_checkout_link`. The shopper signs in to the matching storefront account and confirms before importing the cart. Rebuilding a cart from an order requires both permissions. The pilot requires a dedicated resource-server credential and the PHP cart and handoff migrations. The five public tools remain available anonymously. No tool submits orders, reserves stock or processes payments.
-
-## Find the right tool
-
-1. Read the server instructions and open `kash://guide/start` with MCP `resources/read`. The index lists only topics for the active connection. Open just one topic at a time. Clients without resources can use the [agent guide](SKILL.md) and [tool tables](#-available-tools).
-2. On merchant OAuth or managed STDIO, check `shop_get_capabilities` for the selected shop, currency and available actions. In base STDIO use `account_show_infos` when authorized. A publisher application has its own shop and environment.
-3. Check the live input schema and requested fields. A customer address, buying price or file may need extra access. Confirm the exact change before writing. If a call times out, reconcile it before taking further action.
-
-| I need to… | Read on an eligible connection | Decision |
-| --- | --- | --- |
-| Receive a delivery | `kash://guide/receiving` | [Use the supplier order when one exists](doc/purchases.md). For a direct receipt, choose one posting route. |
-| Plan restocking | `kash://guide/inventory` | [Compare stock and thresholds](doc/inventory.md) and review expected deliveries before ordering. |
-| Save or validate a sale | `kash://guide/sales` | [Save the quote or open order](doc/merchant-writes.md), then [validate](doc/sales-lifecycle.md) only if requested. |
-| Explain a balance | `kash://guide/payments` | [Reconcile invoices, payments and credits](doc/merchant-reads.md#explain-a-balance) before recording a payment. |
-| Plan an event or book a customer | `kash://guide/timeline` or `kash://guide/agenda` | [Activity events](doc/timeline.md) annotate the timeline. [Appointments](doc/agenda.md) book a slot and create a linked order. |
-| Integrate as a publisher | `kash://guide/drafts` | [Use the application workflow](#partner-application-tools) to submit and reconcile a draft. |
-
-For the HTTP API, browse the [operation index](https://kash.click/api-index.json). The [API catalog](https://kash.click/api-catalog.json) contains discovery links. An HTTP operation may have a different name or availability in MCP.
-
-To check a source checkout, run `npm run build` then `node scripts/tool-inventory.mjs`. The script discovers all five local connections using synthetic credentials. It prints JSON with tool names and the declared OAuth scope alternatives. Run `npm test` to check the guides against these registrations.
-
-The packaged `manifest.template.json` is a historical template for legacy integrations. Its API key fields and partial list of examples do not describe the hosted OAuth service. Use [OAuth discovery](#-api-endpoints) and the connected server's `tools/list` for current integrations.
-
-## 🚀 Features
-
-### 🔐 Account and authentication
-
-- The hosted merchant connector uses Kash sign-in and OAuth consent.
-- Local STDIO supports account lookup, account creation and a one-time email code for the base tools.
 
 ### 🧾 Sales & Orders
 - **Record sales** with catalog items, department lines, or free lines
@@ -195,27 +264,19 @@ These tools are registered on `/mcp` and in STDIO with `KASH_PARTNER_API_KEY`. T
 | Read sales totals and invoice documents | 2 | [Partner reads](doc/partner-reads.md) |
 | Export eight datasets, preview and confirm customer or catalog imports, retrieve results by part | 8 | [Asynchronous operations](doc/async-operations.md) |
 
-The [publisher application tools](#partner-application-tools) have their own connection and permissions.
+For app integrations see [partner tools](#partner-application-tools). For personal orders and carts see [buyer tools](#buyer-service).
 
----
+## Merchant OAuth
 
-## ⚙️ Prerequisites
+Use a [Kash merchant account](https://kash.click/free-pos-software/) and a client that supports HTTP and OAuth. Add `https://mcp.kash.click/mcp` as the connector URL.
 
-You need a [Kash / free-cash-register.net](https://kash.click) account.
-
-Register at [Kash](https://kash.click/free-pos-software/) or use `account_create` in local STDIO. For a managed key and shop ID, open **Setup → Web Services**. The hosted merchant connector uses OAuth.
-
----
-
-## 🔌 Option 1 — Hosted server (recommended)
-
-The easiest way: connect directly to the hosted MCP server at `https://mcp.kash.click/mcp`.
-
-The hosted connector uses OAuth authorization code with PKCE. Sign in on Kash, select an eligible shop and review the permissions before approving. Read and write permissions are independent. To add permissions, reconnect and select all the permissions you want to keep.
+The hosted connector uses the OAuth authorization code flow with PKCE. If you register a client, use its exact callback URL. Sign in on Kash, select an eligible shop and review the permissions before approving. Read and write permissions are independent. To add permissions, reconnect and select all the permissions you want to keep.
 
 Select `sales.read` and `payments.read` for payment history and outstanding invoices. Include `customers.read` for customer statements. A payment read permission does not allow recording a payment.
 
 Mailbox permissions are separate. `mailbox.read` covers messages, folders and links to download attachments in a signed-in Kash session. `mailbox.write` covers folders and message states. `mailbox.send` lets the connector prepare a new email or reply. Review the recipient and text, then approve the send in your browser on Kash. To check the outcome, call the same tool again with the original arguments and request key.
+
+Each tool’s OAuth metadata lists its base scopes. Additional scopes may apply to particular arguments, such as a raw material line in a delivery. Review or revoke permissions in Kash under **Web Services → Connected apps**.
 
 ### Claude.ai
 
@@ -234,7 +295,7 @@ Kash offers all merchant permissions. Requested read permissions may be preselec
 
 Review the permissions selected for the shop. **Agenda, purchase and timeline permissions start unchecked**, including reads. Select the ones needed for your workflow. Existing settings permissions also grant corresponding timeline access. Reconnect to change a grant.
 
-In **Settings → Connectors → Create Connector**:
+Create a connector in **Settings → Connectors** with the following options.
 
 | Field | Value |
 |---|---|
@@ -246,11 +307,9 @@ In **Settings → Connectors → Create Connector**:
 
 Available on [smithery.ai](https://smithery.ai/servers/paracetamol951/kash) — search for **Kash**.
 
----
+## Merchant STDIO
 
-## 💻 Option 2 — Self-hosted (STDIO)
-
-Run the server locally for Claude Desktop or any STDIO-based MCP client.
+Run the server locally for Claude Desktop or another STDIO client with Node.js 24 or later. Find your managed key and shop ID in **Setup → Web Services**. Keep the two partner OAuth variables unset for merchant tools.
 
 ### Quick start via npx
 
@@ -279,45 +338,20 @@ Another option is to append `--env=/absolute/path/to/private.env` to `args`. Use
 
 ### Install from source
 
-Use Node.js 24 or later. Run the CLI from the checkout so it loads the local build and the selected private configuration.
+Build once with Node.js 24 or later. The same build supports all three connections.
 
 ```bash
 git clone https://github.com/paracetamol951/caisse-enregistreuse-mcp-server.git
 cd caisse-enregistreuse-mcp-server
 npm ci
 npm run build
-node build/cli.js --env=/absolute/path/to/private.env
 ```
 
-### Self-hosted HTTP
+For HTTP, follow [the two service start commands](#self-hosted-http). For merchant or partner STDIO, give the CLI the private configuration for that single role.
 
-Enable OAuth on the Kash PHP issuer, apply the migrations for the features you use and register your OAuth client. After building, run `npm run start:http` with the following server environment. The process listens on `PORT` (default 8787).
-
-| Variable | Purpose |
-| --- | --- |
-| `MCP_KASH_OAUTH_ISSUER` | HTTPS origin of the Kash issuer, without a path. Defaults to `https://kash.click`. |
-| `MCP_KASH_OAUTH_RESOURCE` | Public HTTPS URL ending in `/mcp`, by default `https://mcp.kash.click/mcp`. The publisher URL is derived by appending `/partner`. |
-| `MCP_KASH_OAUTH_SERVICE_TOKEN` | Private service credential shared with the issuer. Without it MCP calls return HTTP 503. Keep it on the server. |
-| `MCP_KASH_OAUTH_ALLOWED_ORIGINS` | Optional comma-separated list of additional trusted browser origins. The resource origin is already allowed. |
-
-The HTTP MCP endpoint accepts JSON requests of up to 1,536 KiB including the JSON-RPC envelope. Individual Kash API methods can impose smaller limits. Use `tools/list` after connecting to verify the server build. A call to an authorized read tool checks the connection to the issuer.
-
-#### HTTP tool discovery
-
-Each running server builds the static public tool list on first use for each profile, supported protocol revision and server language. Concurrent requests share that build. Restart the process after a catalogue change. Discovery with a cursor and mixed legacy batches bypass this cache. OAuth grants, shop data and JSON-RPC request IDs stay local to each request. The server still checks every supplied bearer token.
-
-Clients can send `Accept-Encoding: gzip` to compress successful standalone JSON tool lists. Keep `Vary: Accept-Encoding` and `Cache-Control: no-store` at the reverse proxy. Forward the encoding once and skip any further compression of responses carrying `Content-Encoding`. This optimisation does not compress tool results or event streams.
-
-To compare compiled versions locally, run `node --expose-gc scripts/benchmark-discovery.mjs build` once per version in separate processes. An alternate build directory must sit next to `build` so it uses the same `locales` directory. The script starts a loopback server and makes no shop requests. Compare `sha256` for the same profile and protocol before interpreting timings. It reports the first request, nine warm reads after two initial requests, three groups of four concurrent reads and five reads offering Gzip. CPU and peak RSS include the local HTTP client. The RSS peak is cumulative over the process lifetime.
-
----
-
-## 🔐 Authentication flow
-
-### Hosted server (OAuth)
-Link the registered OAuth client with the exact callback URL and its client credentials. Kash handles sign-in, consent, token renewal and revocation.
-
-The merchant connector offers separate permissions for reading and writing. Each tool’s OAuth metadata lists its base scopes. Additional scopes may apply to particular arguments, such as a raw material line in a delivery. Review or revoke permissions in Kash under **Web Services → Connected apps**.
+```bash
+node build/cli.js --env=/absolute/path/to/private.env
+```
 
 ### Local STDIO sessions
 
@@ -371,75 +405,107 @@ Kash records the delivery in Purchases and returns `data.receiptID` and each pro
 
 Use a unique `idempotencyKey` per delivery. After a timeout, retry with the **same key and arguments**. A saved result returns `replayed: true`. If Kash reports `idempotency_conflict`, check the original receipt before continuing.
 
----
+## Self-hosted HTTP
 
-### Partner application tools
+This project runs **two independent HTTP processes**. From the [source checkout](#install-from-source), run `npm ci` and `npm run build` with Node.js 24 or later. Start each service in its own environment. The hosted MCP URLs above are for clients. The ports below are for local services behind your HTTPS proxy.
 
-An application registered in the Kash publisher portal can use the following tools with its own OAuth connection, in TEST or production. The same merchant consent and establishment apply over HTTP and MCP.
+| Service | Start command | Default port | MCP routes |
+| --- | --- | --- | --- |
+| Merchant and partner | `npm run start:http` | `PORT=8787` | `/mcp`, `/mcp/partner` |
+| Shopper | `npm run start:buyer` | `MCP_BUYER_PORT=8788` | `/mcp/buyer` |
 
-| MCP tool | HTTP operation under `/api/partner/v1` | OAuth permission |
-|---|---|---|
-| `partner_list_products` | `GET /products` | `catalog.read` |
-| `partner_get_sales_summary` | `GET /reports/sales-summary` | `sales.summary.read` |
-| `partner_create_draft_order` | `POST /orders/drafts` | `orders.drafts.create` |
-| `partner_list_draft_orders` | `GET /orders/drafts` | `orders.drafts.read` |
-| `partner_get_draft_order` | `GET /orders/drafts/{id}` | `orders.drafts.read` |
-| `partner_find_draft_order` | `GET /orders/drafts/by-external-reference` | `orders.drafts.read` |
-| `partner_list_draft_order_changes` | `GET /orders/drafts/changes` | `orders.drafts.read` |
-| `partner_list_order_webhook_subscriptions` | `GET /webhook-subscriptions` | `orders.drafts.events.subscribe` |
-| `partner_subscribe_order_webhooks` | `POST /webhook-subscriptions` | `orders.drafts.events.subscribe` |
-| `partner_unsubscribe_order_webhooks` | `DELETE /webhook-subscriptions/{id}` | `orders.drafts.events.subscribe` |
+### Merchant and partner process
 
-**Hosted MCP.** The application backend exchanges its HTTP access token at `https://kash.click/oauth/partner/token` in TEST or `https://kash.click/oauth/partner/production/token` in production. Authenticate with the registered application's `client_secret_basic` credentials and send a form with the following fields.
+Enable OAuth on the Kash PHP issuer, register the client and apply the relevant migrations, including the partner token exchange for hosted applications. Keep service credentials on the server.
 
-| Field | Value |
-|---|---|
-| `grant_type` | `urn:ietf:params:oauth:grant-type:token-exchange` |
-| `subject_token_type` | `urn:ietf:params:oauth:token-type:access_token` |
-| `subject_token` | Current access token for the partner HTTP API |
-| `resource` | `https://mcp.kash.click/mcp/partner` |
-| `scope` | Optional space-separated subset of the source token's permissions |
+| Variable | Purpose |
+| --- | --- |
+| `MCP_KASH_OAUTH_ISSUER` | HTTPS origin of the Kash issuer, without a path. Defaults to `https://kash.click`. |
+| `MCP_KASH_OAUTH_RESOURCE` | Public HTTPS URL with the exact path `/mcp`, by default `https://mcp.kash.click/mcp`. The publisher URL is derived by appending `/partner`. |
+| `MCP_KASH_OAUTH_SERVICE_TOKEN` | Private service credential shared with the issuer. Without it MCP calls return HTTP 503. Keep it on the server. |
+| `MCP_KASH_OAUTH_ALLOWED_ORIGINS` | Optional comma-separated list of additional trusted browser origins. The resource origin is already allowed. |
 
-Use the returned access token as a Bearer token on `https://mcp.kash.click/mcp/partner`. Exchange again after renewing the source token. The hosted token expires no later than its source, and revoking the connection immediately invalidates it. Both transports see the same orders, cursors and webhook subscriptions for that connection. Hosted setup requires the Kash OAuth token exchange migration on the PHP service. For a self-hosted deployment, use the configured MCP resource followed by `/partner`.
+The merchant and partner endpoints accept JSON requests of up to 1,536 KiB including the JSON-RPC envelope. Individual Kash API methods can impose smaller limits. Use `tools/list` after connecting to verify the server build. A call to an authorized read tool checks the connection to the issuer.
 
-**Local STDIO.** Give the STDIO process `KASH_PARTNER_OAUTH_ACCESS_TOKEN` and `KASH_PARTNER_OAUTH_SHOP_ID` from the same HTTP token response through its private environment. Launch the usual CLI and restart the STDIO process when the token is renewed. For a custom issuer, set `KASH_PARTNER_OAUTH_ISSUER` to its Kash HTTPS origin.
+#### Merchant and partner tool discovery
 
-The sales summary covers the period selected during consent. The merchant grants the webhook permission separately from reading or creating orders.
+This process builds the static public tool list on first use for each profile, supported protocol revision and server language. Concurrent requests share that build. Restart the process after a catalogue change. Discovery with a cursor and mixed legacy batches bypass this cache. OAuth grants, shop data and JSON-RPC request IDs stay local to each request. The server still checks every supplied bearer token.
 
-Read the order changes journal without a cursor before the initial order listing. Then read changes from that checkpoint, process each page, and save `pagination.next_cursor`. A `cursor_expired` response requires a new checkpoint and a fresh list. Errors include the code under `_meta["kash.click/error"].code`. Draft creation returns `replayed: true` when the HTTP response marks a replay. Keep the original `idempotency_key`, `external_id` and order lines when retrying.
+Clients can send `Accept-Encoding: gzip` to compress successful standalone JSON tool lists. Keep `Vary: Accept-Encoding` and `Cache-Control: no-store` at the reverse proxy. Forward the encoding once and skip any further compression of responses carrying `Content-Encoding`. This optimisation does not compress tool results or event streams.
 
-Creating or disabling a webhook takes `confirm: true` after authorization of the exact destination or subscription. Retrieve the signing secret in the application backend by posting the same URL to the HTTP endpoint. TEST deliveries appear under **Test mode — Simulated messages** in Kash.
+### Buyer process
+
+The default public listener is `http://127.0.0.1:8788/mcp/buyer`. It accepts anonymous requests up to 32 KiB. It ignores the merchant’s `.env` and refuses to start with inherited merchant or partner credentials. Keep this process in a separate environment.
+
+| Setting | Purpose |
+| --- | --- |
+| `MCP_BUYER_HOST`, `MCP_BUYER_PORT` | Default to `127.0.0.1` and `8788`. Use `0.0.0.0` only within an isolated container network. |
+| `MCP_BUYER_DIRECTORY_ORIGIN` | Defaults to `https://caisse.enregistreuse.fr`. Public tools read the cached French directory and catalogs. |
+| `MCP_BUYER_OAUTH_ENABLED` | Defaults to `0` for public access. Set to `1` for the private pilot and buyer OAuth discovery. |
+| `MCP_BUYER_OAUTH_SERVICE_TOKEN` | Dedicated service credential for the pilot. Configure only its SHA-256 hash in `KASH_CONSUMER_MCP_SERVICE_HASH` on PHP. |
+
+The pilot also needs the PHP buyer identity, OAuth, cart and checkout handoff migrations. Follow the [buyer setup instructions](doc/buyer-mcp.md) before enabling it. Public browsing stays available without a token. The public-only mode rejects the `Authorization` header.
 
 ## 📡 API endpoints
 
-| Endpoint | Description |
-|---|---|
-| `POST https://mcp.kash.click/mcp` | MCP JSON-RPC endpoint |
-| `POST https://mcp.kash.click/mcp/partner` | MCP JSON-RPC endpoint for registered partner applications |
-| `GET https://mcp.kash.click/.well-known/oauth-protected-resource/mcp` | MCP protected resource metadata |
-| `GET https://mcp.kash.click/.well-known/oauth-protected-resource/mcp/partner` | Partner MCP protected resource metadata |
-| `GET https://kash.click/.well-known/oauth-authorization-server` | Kash OAuth discovery |
+Send JSON-RPC requests with `POST` to the [MCP URL for your role](#choose-a-connection). Fetch its protected resource metadata with `GET`.
 
----
+| MCP route | Protected resource metadata | Authorization server |
+| --- | --- | --- |
+| `/mcp` | `https://mcp.kash.click/.well-known/oauth-protected-resource/mcp` | [Kash OAuth](https://kash.click/.well-known/oauth-authorization-server) |
+| `/mcp/partner` | `https://mcp.kash.click/.well-known/oauth-protected-resource/mcp/partner` | [Kash OAuth](https://kash.click/.well-known/oauth-authorization-server) with [partner token exchange](#partner-token-exchange) |
+| `/mcp/buyer` | `https://mcp.kash.click/.well-known/oauth-protected-resource/mcp/buyer` | [Buyer OAuth](https://kash.click/.well-known/oauth-authorization-server/oauth/buyer) with issuer `https://kash.click/oauth/buyer`, only when enabled |
+
+Route the exact paths `/mcp/buyer`, `/mcp/buyer/server-card` and `/.well-known/oauth-protected-resource/mcp/buyer` to the buyer process on port 8788 by default, preserving the paths. Keep the other two routes and their metadata on the merchant process. If the buyer service is unavailable, never fall back to the merchant process.
+
+### Automatic discovery
+
+The [AI catalog](https://mcp.kash.click/.well-known/ai-catalog.json) embeds one [experimental MCP server card](https://github.com/modelcontextprotocol/ext-server-card/blob/main/docs/discovery.md) per audience. The main sites serve the same catalog on [kash.click](https://kash.click/.well-known/ai-catalog.json) and [caisse.enregistreuse.fr](https://caisse.enregistreuse.fr/.well-known/ai-catalog.json). A client can also read a single card by appending `/server-card` to a connection URL.
+
+| Audience | Public GET path | Registry file |
+| --- | --- | --- |
+| Merchant | `/mcp/server-card` | `server.json` |
+| Partner application | `/mcp/partner/server-card` | `server.partner.json` |
+| Shopper | `/mcp/buyer/server-card` | `server.buyer.json` |
+
+On the MCP host, forward `/`, `/.well-known/ai-catalog.json`, `/llms.txt`, `/robots.txt` and `/sitemap.xml` to the merchant and partner process (port 8787 by default). These public responses use local metadata. Only the landing page is in that sitemap. Check the selected connection’s `tools/list` for current permissions and pilot availability.
+
+The public addresses in `src/support/mcpDiscovery.ts` describe the hosted Kash.click service. After changing a card or package version, rebuild and check the registry files and the PHP checkout together.
+
+```sh
+npm run build
+node scripts/sync-mcp-discovery.mjs --site-dir /path/to/Kash.click
+```
+
+Append `--write` to refresh those files. In the PHP checkout, regenerate the API index with `node scripts/sync-api-catalog.mjs --write --mcp-dir /path/to/caisse-enregistreuse-mcp-server` and run `php tests/llms_full_test.php` with PHP 8.5. These commands do not publish registry entries. Discovery depends on client support.
+
+### Verify a checkout
+
+| Command | What it checks |
+| --- | --- |
+| `npm run build` then `node scripts/tool-inventory.mjs` | Lists merchant OAuth, base and managed merchant STDIO, partner OAuth and partner STDIO using synthetic credentials. Use the buyer tests below for shopper tools. |
+| `npm run test:partner` | Exercises the ten partner operations over STDIO with a test API. |
+| `npm run test:buyer` | Checks isolation, the public directory and catalogs, buyer OAuth, orders and carts with local fixtures. |
+| `npm test` | Builds the project and runs the Node.js test suite, including guide consistency. |
+
+Check `GET /healthz` on each process separately. The merchant process returns 503 when its service credential is missing. A healthy listener alone does not verify shop access. Use the [first read-only request](#first-read-only-request) for the connected role.
+
+To compare compiled versions locally, run `node --expose-gc scripts/benchmark-discovery.mjs build` once per version in separate processes. An alternate build directory must sit next to `build` so it uses the same `locales` directory. The script starts a loopback server and makes no shop requests. Compare `sha256` for the same profile and protocol before interpreting timings. It reports the first request, nine warm reads after two initial requests, three groups of four concurrent reads and five reads offering Gzip. CPU and peak RSS include the local HTTP client. The RSS peak is cumulative over the process lifetime.
 
 ## 🌍 Internationalization
 
-Localized tools use `MCP_LANG` or the server locale. The CLI accepts `--lang=fr` or `--lang=en`. Some tool descriptions, including the purchase, agenda and timeline tools, are currently in English. Tool names and argument names stay the same.
-
-Locale files: `locales/en/common.json`, `locales/fr/common.json`
-
----
+Localized tools use `MCP_LANG` or the server locale. The CLI accepts `--lang=fr` or `--lang=en`. Some descriptions, including purchase, agenda and timeline tools, are in English. Tool and argument names stay the same. Language files are in `locales/en/common.json` and `locales/fr/common.json`.
 
 ## Demo credentials
 
-If you want to try the tool without creating an account, you can use the following credentials
+Use this demo account for the merchant walkthrough. For app development use a TEST application. Public shopper searches require no credentials.
 
 Login: Demo15
 Password : demodemo
 
----
-
 ## 💻 Compatible clients
+
+Choose a client that supports the transport and authorization flow for the selected role. The following examples concern merchant connections.
 
 | Client | Mode |
 |---|---|
@@ -449,9 +515,8 @@ Password : demodemo
 | n8n | HTTP |
 | Flowise / LangChain | HTTP |
 | Smithery | HTTP / OAuth |
-| Any MCP client | STDIO or HTTP |
 
----
+For the hosted partner connection, the application backend handles token exchange. Private shopper access is limited to the ChatGPT pilot. Other MCP clients can use the public buyer tools over HTTP without a token.
 
 ## 🏪 Supported business types
 
@@ -459,17 +524,12 @@ When creating an account in STDIO with `account_create`, use the optional `confi
 
 `Bar` · `Bakery` · `Restaurant` · `Fast-food` · `Cafe` · `Coffee-shop` · `Pizzeria` · `Brewery` · `Food-truck` · `Grocery-store` · `Florist` · `Shops` · `Pharmacy` · `Supermarket` · `Clothing-store` · `Ecommerce` · `Services` · `Beauty-institute` · `Coiffeur` · `Market` · `Library` · `Camping` · and more...
 
----
-
 ## 🔗 Links
 
-- 🌐 **Website**: [kash.click](https://kash.click)
-- 📖 **Documentation**: [kash.click/cash-register-software](https://kash.click/cash-register-software/)
-- [MCP setup guide](https://kash.click/cash-register-software/mcp/) · [Purchases and stock](https://kash.click/cash-register-software/api_purchases/) · [Activity timeline](https://kash.click/cash-register-software/api_timeline/)
-- [Web services guide](https://kash.click/cash-register-software/api/) · [Partner API v1 OpenAPI reference](https://kash.click/openapi-partner-v1.json)
-- 🆓 **Register for free**: [kash.click/free-pos-software](https://kash.click/free-pos-software/)
-
----
+- [Kash](https://kash.click) · [Register a merchant account](https://kash.click/free-pos-software/) · [Documentation](https://kash.click/cash-register-software/)
+- [Choose an MCP connection](https://kash.click/cash-register-software/mcp/) · [Merchant guide](https://kash.click/cash-register-software/mcp/#mcp-access) · [Partner guide](https://kash.click/cash-register-software/mcp_partner/) · [Shopper guide](https://kash.click/cash-register-software/mcp_buyer/)
+- [Purchases and stock](https://kash.click/cash-register-software/api_purchases/) · [Activity timeline](https://kash.click/cash-register-software/api_timeline/)
+- [Web services](https://kash.click/cash-register-software/api/) · [Merchant API OpenAPI](https://kash.click/openapi-partner-v1.json) · [Partner OAuth OpenAPI](https://kash.click/openapi-partner-oauth.json)
 
 ## 📋 License
 

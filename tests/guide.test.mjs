@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buyerGuide } from '../build/buyer/guide.js';
 import { guideInstructions, guidePages } from '../build/resources/guide.js';
 
 test('Each task guide covers exactly the tools registered on its connection', () => {
@@ -45,8 +46,10 @@ test('Each task guide covers exactly the tools registered on its connection', ()
 
 test('Agent entry points are readable UTF-8 and link to available task guides', () => {
     const pages = ['merchantOAuth', 'stdio', 'managedStdio', 'partner'].flatMap(guidePages);
+    pages.push(...buyerGuide(true).pages);
     for (const file of ['README.md', 'SKILL.md', 'src/prompts/index.ts', 'src/resources/spec.ts',
-        'src/resources/client-guide.ts', 'src/resources/catalog-guide.ts', 'src/resources/guide.ts']) {
+        'src/resources/client-guide.ts', 'src/resources/catalog-guide.ts', 'src/resources/guide.ts',
+        'src/buyer/guide.ts', 'src/support/taskGuide.ts', 'doc/buyer-mcp.md']) {
         const content = readFileSync(file, 'utf8');
         assert.doesNotMatch(content, /[\0\uFFFD]/, file);
         for (const [, uri] of content.matchAll(/kash:\/\/guide\/([a-z-]+)/g)) {

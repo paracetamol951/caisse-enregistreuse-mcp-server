@@ -1,3 +1,4 @@
+import { type Body, readText, orderPage } from './responseBody.js';
 import { fetch, type RequestInit } from 'undici';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -59,12 +60,42 @@ export async function get(path: string, params: Record<string, unknown>) {
     if (oauth) return oauth.call('GET', path, parameters);
     const partner = managedRead(path, parameters);
     if (partner) return partner;
+    if (path === '/workers/getOrders.php') parameters.set('cursor', parameters.get('cursor') ?? '');
+    else if (parameters.has('cursor')) throw new Error('This export does not support cursors.');
 
-    const url = `${BASE}${path}?${search}`;
-    const res = await fetch(url);
-    return asJsonOrText(res as unknown as Response);
+    // PHP still reads report dates from $_GET, but accepts the key via $_POST.
+    const key = parameters.get('key');
+    if (!key) throw new Error('Missing Kash credentials.');
+    parameters.delete('key');
+    const textExport = path === '/workers/getSales.php' || ['csv', 'html'].includes(parameters.get('format') ?? '');
+    return legacyRequest(path + '?' + parameters, { body: new URLSearchParams({ key }) }, 'read', textExport);
 }
-// remplace la signature de asJsonOrText et sa déclaration
+
+async function legacyRequest(
+    path: string, init: RequestInit, kind: 'read' | 'write' | 'session', textExport = false,
+): Promise<unknown> {
+    const uncertain = kind === 'read' ? '' : ' Check the result before retrying.';
+    const response = await fetch(BASE + path, {
+        ...init, method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+    }).catch(() => { throw new Error('Kash request failed.' + uncertain); });
+    if (!response.ok && kind !== 'session') {
+        await response.body?.cancel().catch(() => {});
+        throw new Error('Kash HTTP ' + response.status + '.' + uncertain);
+    }
+    const data = await asJsonOrText(response).catch(() => {
+        throw new Error('Incomplete Kash response.' + uncertain);
+    });
+    const record = data && typeof data === 'object' ? data as Record<string, unknown> : undefined;
+    // sessionToolResult allowlists OTP errors and account creation outcomes.
+    if (kind === 'session') return response.ok ? data : { success: false, code: record?.code };
+    if (record?.error || record?.success === false) throw new Error('Kash rejected the request.');
+    if (path.startsWith('/workers/getOrders.php?')) return orderPage(data, response.headers);
+    if (kind === 'read' && !record && !(textExport && typeof data === 'string')) {
+        throw new Error('Invalid Kash response.');
+    }
+    return data;
+}
+
 function managedRead(path: string, params: URLSearchParams): Promise<unknown> | undefined {
     const key = params.get('key') ?? '';
     if (!/^kash_[a-f0-9]{64}$/.test(key)) return;
@@ -79,9 +110,8 @@ function managedRead(path: string, params: URLSearchParams): Promise<unknown> | 
     }));
 }
 
-export async function asJsonOrText(res: Pick<Response, 'arrayBuffer'>): Promise<unknown> {
-    const buf = await res.arrayBuffer();
-    const txt = new TextDecoder().decode(buf);
+export async function asJsonOrText(res: Body): Promise<unknown> {
+    const txt = await readText(res);
     try { return JSON.parse(txt); } catch { return txt; }
 }
 
@@ -107,21 +137,10 @@ export async function postForm(
         if (partner) return partner;
     }
 
-    try {
-        const controller = new AbortController();
-        const to = setTimeout(() => controller.abort(), 15000);
-        const res = await fetch(`${BASE}${path}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8', ...headers },
-            body: sp.toString(),
-            signal: controller.signal,
-        } as RequestInit).finally(() => clearTimeout(to));
-        return asJsonOrText(res as unknown as Response);
-    } catch {
-        return { error: 'Request failed' };
-    }
+    const session = path === '/workers/getAuthTokenWithOTP.php' || path === '/workers/addShop.php';
+    const read = path === '/workers/getShopInfos.php' || path === '/workers/listShops.php';
+    return legacyRequest(path, { headers, body: sp }, session ? 'session' : read ? 'read' : 'write');
 }
-
 
 const saleId = z.number().int().positive().safe();
 export const saleCancellationOutput = {
@@ -192,7 +211,7 @@ export function saleWriteError(
 }
 
 export async function saleWorkerResponse(
-    response: Pick<Response, 'ok' | 'status' | 'arrayBuffer'> & { headers: Pick<Headers, 'get'> },
+    response: Body & Pick<Response, 'ok' | 'status'> & { headers: Pick<Headers, 'get'> },
     cancellation = false,
 ): Promise<CallToolResult> {
     let data: unknown;
@@ -300,17 +319,8 @@ export async function postJsonRaw(
     headers: Record<string, string> = {}
 ): Promise<unknown> {
     if (getKashOAuthWorker()) throw new Error('Unsupported Kash OAuth worker request');
-    try {
-        const controller = new AbortController();
-        const to = setTimeout(() => controller.abort(), 15000);
-        const res = await fetch(`${BASE}${path}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...headers },
-            body: JSON.stringify(body),
-            signal: controller.signal
-        } as RequestInit).finally(() => clearTimeout(to));
-        return asJsonOrText(res as unknown as Response);
-    } catch {
-        return { error: 'Request failed' };
-    }
+    return legacyRequest(path, {
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+    }, 'write');
 }

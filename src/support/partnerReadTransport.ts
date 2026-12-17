@@ -1,3 +1,4 @@
+import { type Body, readText } from './responseBody.js';
 import { z } from 'zod';
 
 export const courier = z.object({
@@ -35,7 +36,10 @@ export function partnerReadPlan(workerPath: string, parameters: URLSearchParams,
     if (!worker) return;
     // Explicit legacy exports retain their original headers, ordering and encodings.
     if ((parameters.get('format') ?? 'json') !== 'json') return;
-    if (Object.hasOwn(referenceReads, worker)) return { path: referenceReads[worker], list: 'paged' };
+    if (Object.hasOwn(referenceReads, worker)) {
+        const cursor = parameters.get('cursor');
+        return { path: referenceReads[worker], list: 'paged', query: cursor ? new URLSearchParams({ cursor }) : undefined };
+    }
     if (worker === 'getLivraisons') return { path: '/delivery-methods', list: 'single' };
     if (worker === 'getLivreurs') return { path: '/couriers', list: 'single' };
     if (worker === 'getPending') return { path: '/orders/pending', list: 'single' };
@@ -61,7 +65,7 @@ export class KashReadError extends Error {
     }
 }
 
-type ReadResponse = Pick<Response, 'ok' | 'status' | 'text'> & {
+type ReadResponse = Body & Pick<Response, 'ok' | 'status'> & {
     headers: { get(name: string): string | null };
 };
 
@@ -79,11 +83,15 @@ export async function callPartnerRead(
     if (plan.list === 'paged') url.searchParams.set('limit', '200');
 
     const rows: Record<string, string>[] = [];
-    const seenCursors = new Set<string>();
+    const seenCursors = new Set(url.searchParams.getAll('cursor'));
+    let pages = 0;
+    let bytes = 0;
     while (true) {
         const response = await fetchPage(url);
         if (!response.ok) throw new KashReadError(response.status);
-        const text = await response.text();
+        const text = await readText(response, plan.list === 'paged' ? 2 * 1024 * 1024 : undefined);
+        bytes += Buffer.byteLength(text);
+        pages++;
         const contentType = response.headers.get('content-type')?.toLowerCase();
         if (plan.text && contentType?.startsWith('text/html')) return text;
         const payload = JSON.parse(text);
@@ -91,7 +99,7 @@ export async function callPartnerRead(
             throw new KashReadError(502);
         }
         if (!plan.list) return payload;
-        if (!Array.isArray(payload.data)) throw new KashReadError(502);
+        if (!Array.isArray(payload.data) || (plan.list === 'paged' && payload.data.length > 200)) throw new KashReadError(502);
         for (const row of payload.data) {
             if (!row || typeof row !== 'object' || Array.isArray(row)) throw new KashReadError(502);
             const fields = plan.path === '/couriers' ? courier.parse(row) : row;
@@ -101,7 +109,9 @@ export async function callPartnerRead(
         if (plan.list === 'single') return rows;
         const next = payload.pagination?.next_cursor;
         if (next === null) return rows;
-        if (typeof next !== 'string' || !next || seenCursors.has(next)) throw new KashReadError(502);
+        if (typeof next !== 'string' || !next || next.length > 2048 || seenCursors.has(next)) throw new KashReadError(502);
+        // Keep small historical lists intact, but bound even an endless stream of distinct cursors.
+        if (pages >= 5 || bytes >= 2 * 1024 * 1024) return { data: rows, partial: true, nextCursor: next };
         seenCursors.add(next);
         url.searchParams.set('cursor', next);
     }

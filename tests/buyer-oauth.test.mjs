@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import express from 'express';
 import { mountBuyerOAuth } from '../build/buyer/oauth.js';
-import { buyerPath, protocols, start, rpc } from './buyer-http.mjs';
+import { assertBuyerGuide, buyerPath, protocols, start, rpc } from './buyer-http.mjs';
 
 const issuer = 'https://kash.click/oauth/buyer';
 const resource = 'https://mcp.kash.click/mcp/buyer';
@@ -67,6 +67,9 @@ test('buyer discovery, public tools and directory remain anonymous while the con
     for (const version of protocols) {
         const tools = (await (await rpc(url, version, 'tools/list')).json()).result.tools;
         assert.equal(tools.length, 13);
+        await assertBuyerGuide(url, version, tools, true);
+        const invalidGuide = await rpc(url, version, 'resources/read', { uri: 'kash://guide/start' }, { Authorization: 'Bearer invalid' });
+        assert.equal(invalidGuide.status, 401);
         for (const tool of tools) {
             const expected = tool.name === connection ? [{ type: 'oauth2', scopes: [] }]
                 : tool.name === 'reorder_to_cart' ? [{ type: 'oauth2', scopes: [read, cart] }]

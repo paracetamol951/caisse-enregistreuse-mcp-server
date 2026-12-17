@@ -1,10 +1,44 @@
 import type { Request, Response } from 'express';
+import { createHash } from 'node:crypto';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { DEFAULT_NEGOTIATED_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, type ListToolsResult } from '@modelcontextprotocol/sdk/types.js';
 import { getLang } from '../i18n/index.js';
 
-type Profile = 'merchantOAuth' | 'partner';
+type Profile = 'merchantOAuth' | 'merchantReadOnly' | 'partner';
 type Load = () => Promise<ListToolsResult>;
+
+// Experimental target for a tools/list result. Leave headroom for the JSON-RPC envelope.
+// The index lives only as long as the immutable public catalogue, never a request.
+const pageIndexes = new WeakMap<ListToolsResult, Map<string | undefined, ListToolsResult>>();
+export function discoveryPage(catalog: ListToolsResult, cursor?: string): ListToolsResult {
+    let pages = pageIndexes.get(catalog);
+    if (!pages) {
+        if (catalog.nextCursor !== undefined) throw new Error('Expected the complete registry');
+        const digest = createHash('sha256').update(JSON.stringify(catalog)).digest('base64url');
+        pages = new Map();
+        let key: string | undefined;
+        let tools: ListToolsResult['tools'] = [];
+        let bytes = 0;
+        for (const tool of catalog.tools) {
+            const size = Buffer.byteLength(JSON.stringify(tool)) + 1;
+            if (tools.length && bytes + size > 80 * 1024) {
+                const nextCursor = digest + '.' + pages.size;
+                pages.set(key, { ...catalog, tools, nextCursor });
+                key = nextCursor;
+                tools = [];
+                bytes = 0;
+            }
+            tools.push(tool);
+            bytes += size;
+        }
+        pages.set(key, { ...catalog, tools });
+        pageIndexes.set(catalog, pages);
+    }
+    const result = pages.get(cursor);
+    if (!result) throw new McpError(ErrorCode.InvalidParams, 'Invalid or expired tools cursor');
+    return result;
+}
 
 // One cache per Express mount. The value is only the public list generated without
 // a grant. Never retain a server, client, request, token or JSON-RPC envelope.

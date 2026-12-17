@@ -45,10 +45,27 @@ for (const version of ['2025-11-25', '2026-07-28']) {
                 return (await response.json()).result;
             }
             const pages = guidePages(profile);
+            const discovery = modern ? await result('server/discover') : await result('initialize', {
+                protocolVersion: version, capabilities: {}, clientInfo: { name: 'guide-test', version: '1' },
+            });
+            assert.ok(discovery.capabilities.resources);
+            assert.match(discovery.instructions, /kash:\/\/guide\/start/);
+            assert.doesNotMatch(discovery.instructions, /buyer_get_connection|buyer_get_capabilities/);
             assert.deepEqual((await result('resources/list')).resources.map(r => r.uri), pages.map(p => p.uri));
             assert.deepEqual((await result('resources/templates/list')).resourceTemplates, []);
             const { uri, text, mimeType } = pages[0];
             assert.deepEqual((await result('resources/read', { uri })).contents, [{ uri, text, mimeType }]);
+            if (profile === 'partner') {
+                assert.match(text, /\/mcp_partner\//);
+                assert.doesNotMatch(text, /shop_get_capabilities|mailbox|purchase_capabilities/);
+                const draft = await result('resources/read', { uri: 'kash://guide/drafts' });
+                assert.match(draft.contents[0].text, /idempotency_key/);
+            } else {
+                assert.match(text, /\/mcp\/#mcp-access/);
+                assert.doesNotMatch(text, /partner_list_products|partner_create_draft_order/);
+                const mailbox = await result('resources/read', { uri: 'kash://guide/mailbox' });
+                assert.match(mailbox.contents[0].text, /request_key/);
+            }
             async function denied(method, ...args) {
                 const count = warnings.mock.callCount();
                 const response = await request(method, ...args);
@@ -57,7 +74,7 @@ for (const version of ['2025-11-25', '2026-07-28']) {
                 assert.equal(warnings.mock.callCount(), count + 1);
                 assert.deepEqual(warnings.mock.calls.at(-1).arguments, ['Kash MCP 401', method]);
             }
-            for (const uri of ['kash://guide/start?secret=private', 'kash://guide/unknown', 'kash://customers/1']) {
+            for (const uri of ['kash://guide/start?secret=private', 'kash://guide/unknown', 'kash://guide/shops', 'kash://guide/checkout', 'kash://customers/1']) {
                 await denied('resources/read', { uri });
             }
             if (profile === 'partner') {

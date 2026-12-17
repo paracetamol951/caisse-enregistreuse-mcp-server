@@ -1,24 +1,94 @@
+import { shutdownOnSignal } from './runtime.js';
 import 'dotenv/config';
 import express from 'express';
 import { mountKashOAuthMcp } from './support/kashOAuthMcp.js';
+import { cards, mountDiscovery } from './support/mcpDiscovery.js';
+
+const connections = [
+    {
+        id: 'merchant', label: 'Merchants', title: 'Run my business',
+        summary: 'Check stock, prepare invoices and manage orders with my assistant.',
+        icon: '<path d="M4 10v11h16V10M2 9l2-6h16l2 6a3.33 3.33 0 0 1-6.67 0 3.33 3.33 0 0 1-6.66 0A3.33 3.33 0 0 1 2 9ZM9 21v-7h6v7"/>',
+        url: cards.merchant.remotes[0].url, heading: 'Connect your shop',
+        instructions: 'Add this URL to your AI client and choose OAuth. Sign in to Kash as a shop administrator, select your shop and review the permissions. Start with a simple request like “Which products are running low?”',
+        guide: cards.merchant.websiteUrl, action: 'Merchant guide',
+    },
+    {
+        id: 'partner', label: 'Developers', title: 'Integrate my app',
+        summary: 'Connect to a merchant’s shop with permission and submit draft orders.',
+        icon: '<path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 3l-4 18"/>',
+        url: cards.partner.remotes[0].url, heading: 'Connect a partner application',
+        instructions: 'Register your app and start in TEST. After the merchant grants access, your backend exchanges its HTTP access token for a token scoped to this MCP URL. Use that token for the same shop and environment.',
+        guide: cards.partner.websiteUrl, action: 'Partner guide and examples',
+    },
+    {
+        id: 'buyer', label: 'Shoppers', title: 'Shop with my assistant',
+        summary: 'Browse a shop’s catalogue, revisit an order and prepare a takeaway cart.',
+        icon: '<path d="M5 7h14l2 14H3L5 7Zm4 2V6a3 3 0 0 1 6 0v3"/>',
+        url: cards.buyer.remotes[0].url, heading: 'Shop with ChatGPT',
+        instructions: 'This pilot is for participating shops in France. Public browsing needs no account. For your own orders or cart, connect your customer account and approve access for that shop. You review the cart and complete checkout on the shop website.',
+        guide: cards.buyer.websiteUrl, action: 'Shopper guide and examples',
+    },
+] as const;
+
+const roleLinks = connections.map(c => `<a href="#${c.id}">${c.label}</a>`).join('');
+const choices = connections.map(c => `
+    <a class="choice ${c.id}" href="#${c.id}">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${c.icon}</svg>
+      <span class="role">${c.label}${c.id === 'buyer' ? ' · French pilot' : ''}</span>
+      <strong>${c.title}</strong>
+      <span class="summary">${c.summary}</span>
+      <span class="path">${new URL(c.url).pathname} <span aria-hidden="true">↓</span></span>
+    </a>`).join('');
+
+const setups = connections.map(c => `
+  <section class="setup ${c.id}" id="${c.id}" tabindex="-1" aria-labelledby="${c.id}-heading">
+    <div class="sin">
+      <div>
+        <h2 id="${c.id}-heading">${c.heading}</h2>
+        <p>${c.instructions}</p>
+        <a href="${c.guide}">${c.action} →</a>
+      </div>
+      <div class="endpoint">
+        <strong>${c.label} · MCP server URL</strong>
+        <div><code>${c.url}</code><button type="button" hidden aria-label="Copy MCP URL for ${c.label.toLowerCase()}">Copy URL</button></div>
+        <span role="status"></span>
+      </div>
+    </div>
+  </section>`).join('');
+
+const title = 'Kash MCP for merchants, app developers and shoppers';
+const serviceList = connections.map((connection, index) => ({
+    '@type': 'ListItem', position: index + 1,
+    item: {
+        '@type': 'Service',
+        '@id': 'https://mcp.kash.click/#' + connection.id,
+        name: cards[connection.id].title,
+        description: cards[connection.id].description,
+        url: connection.guide,
+        audience: { '@type': 'Audience', audienceType: connection.label },
+        availableChannel: { '@type': 'ServiceChannel', serviceUrl: connection.url },
+    },
+}));
+const description = 'Find the right Kash MCP connection to run a shop, integrate a partner application or prepare a takeaway cart with an AI assistant.';
 
 const LANDING_HTML = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, viewport-fit=cover">
-<title>Kash — AI Invoicing and POS Assistant for ChatGPT, Claude and MCP Tools</title>
-<meta name="description" content="Kash is an AI invoicing and POS assistant. Create invoices first, then manage orders, inventory and customers from ChatGPT, Claude, n8n or any MCP-compatible tool — in plain language. Free for all Kash accounts.">
-<meta name="keywords" content="create invoice with ChatGPT, AI invoicing, MCP server, Kash POS, invoice automation, Claude MCP, n8n automation, AI business management, inventory management, online cash register, free POS software">
+<title>${title}</title>
+<meta name="description" content="${description}">
 <meta name="robots" content="index, follow">
-<link rel="canonical" href="https://mcp.kash.click">
+<link rel="canonical" href="https://mcp.kash.click/">
+<link rel="related" type="application/ai-catalog+json" href="https://mcp.kash.click/.well-known/ai-catalog.json">
 <link rel="alternate" hreflang="en" href="https://mcp.kash.click">
 <link rel="alternate" hreflang="fr" href="https://mcp.caisse.enregistreuse.fr">
 <link rel="alternate" hreflang="x-default" href="https://mcp.kash.click">
 
 <!-- Open Graph -->
-<meta property="og:title" content="Kash — AI Invoicing and POS Assistant">
-<meta property="og:description" content="Create invoices first, then manage orders, inventory and customers from ChatGPT, Claude, n8n or any MCP-compatible tool — in plain language.">
+<meta property="og:title" content="${title}">
+<meta property="og:description" content="${description}">
 <meta property="og:url" content="https://mcp.kash.click">
 <meta property="og:site_name" content="kash.click">
 <meta property="og:image" content="https://kash.click/PreviewEN.png">
@@ -29,8 +99,8 @@ const LANDING_HTML = `<!DOCTYPE html>
 
 <!-- Twitter Card -->
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Kash — AI Invoicing and POS Assistant">
-<meta name="twitter:description" content="Create invoices first, then manage orders, inventory and customers from ChatGPT, Claude, n8n or any MCP-compatible tool — in plain language.">
+<meta name="twitter:title" content="${title}">
+<meta name="twitter:description" content="${description}">
 <meta name="twitter:image" content="https://kash.click/PreviewEN.png">
 
 <!-- Favicons -->
@@ -52,8 +122,8 @@ const LANDING_HTML = `<!DOCTYPE html>
     {
       "@type": "SoftwareApplication",
       "@id": "https://mcp.kash.click/#software",
-      "name": "Kash AI Invoicing and POS Assistant",
-      "description": "AI invoicing and POS assistant for Kash — create invoices first, then manage orders, inventory and customers from Claude, ChatGPT, n8n or any MCP-compatible AI tool in plain language.",
+      "name": "${title}",
+      "description": "${description}",
       "url": "https://mcp.kash.click",
       "applicationCategory": "BusinessApplication",
       "operatingSystem": "Web",
@@ -72,9 +142,10 @@ const LANDING_HTML = `<!DOCTYPE html>
       "@type": "WebPage",
       "@id": "https://mcp.kash.click/#webpage",
       "url": "https://mcp.kash.click",
-      "name": "Kash — AI Invoicing and POS Assistant",
-      "description": "Create invoices first, then manage orders, inventory and customers from Claude, ChatGPT, n8n or any MCP-compatible tool — in plain language.",
+      "name": "${title}",
+      "description": "${description}",
       "inLanguage": "en",
+      "mainEntity": { "@type": "ItemList", "itemListElement": ${JSON.stringify(serviceList)} },
       "isPartOf": { "@id": "https://kash.click/#website" }
     },
     {
@@ -93,7 +164,7 @@ const LANDING_HTML = `<!DOCTYPE html>
           "name": "What is the Kash MCP server?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The Kash MCP server is a Model Context Protocol endpoint that lets any compatible AI tool read and write data in your Kash account — invoices, orders, customers, products, supplier deliveries, appointments, timeline events and settings."
+            "text": "Kash offers separate Model Context Protocol connections for merchants, partner apps and shoppers. Each has its own server URL and permissions."
           }
         },
         {
@@ -109,7 +180,7 @@ const LANDING_HTML = `<!DOCTYPE html>
           "name": "Which AI tools are compatible with the Kash MCP server?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Any tool that supports the Model Context Protocol: Claude, ChatGPT, n8n and other MCP-compatible clients or automation platforms."
+            "text": "The merchant connection works with compatible clients such as ChatGPT, Claude and n8n. The shopper pilot currently targets ChatGPT. Partner apps use their own OAuth integration."
           }
         }
       ]
@@ -129,48 +200,89 @@ a{color:inherit;text-decoration:inherit;}
 p{margin:0 0 1rem;}
 img,svg{display:block;vertical-align:middle;}
 img{max-width:100%;height:auto;}
-.container{width:100%;margin-right:auto;margin-left:auto;padding-right:15px;padding-left:15px;}
-@media(min-width:576px){.container{max-width:540px;}}
-@media(min-width:768px){.container{max-width:720px;}}
-@media(min-width:992px){.container{max-width:960px;}}
-@media(min-width:1200px){.container{max-width:1140px;}}
-@media(min-width:1400px){.container{max-width:1320px;}}
-.flex{display:flex;} .inline{display:inline;}
-.fixed{position:fixed;} .absolute{position:absolute;}
-.w-full{width:100%;} .shrink-0{flex-shrink:0;} .grow{flex-grow:1;}
-.items-center{align-items:center;} .justify-between{justify-content:space-between;}
-.flex-wrap{flex-wrap:wrap;} .!flex-nowrap{flex-wrap:nowrap!important;}
-.mr-8{margin-right:2rem;} .overflow-hidden{overflow:hidden;}
-.px-\[15px\]{padding-left:15px;padding-right:15px;}
 
 :root{font-size:20px;}
 ::selection{background-color:rgba(63,120,224,.7);color:#fff;}
 a{transition:all .2s cubic-bezier(0.4,0,0.2,1);}
-a:focus{outline:0;}
 h1,h2,h3,h4{margin-top:0;font-weight:700;letter-spacing:-.01rem;color:#343f52;word-spacing:.1rem;}
 h2{line-height:1.35;}
 h3,h4{line-height:1.4!important;}
 body,html{height:100%;}
 body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-family:"Space Grotesk",sans-serif!important;font-size:.85rem!important;font-weight:500;line-height:1.7;color:#60697b;overflow-x:hidden;-webkit-font-smoothing:antialiased;word-spacing:.05rem;}
 
-/* ── KASH NAVBAR ──────────────────────────────────────── */
-.navbar{position:relative;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;padding:0;color:#343f52;z-index:1020;width:100%;}
-.navbar>.container{display:flex;align-items:center;justify-content:space-between;flex-wrap:inherit;}
-.navbar-brand{margin-right:0;white-space:nowrap;padding:0;font-size:.7rem;color:#3f78e0;}
-.navbar-brand:hover{color:#3f78e0;}
-.navbar-collapse{flex-grow:1;flex-basis:100%;align-items:center;display:flex;justify-content:flex-end;}
-.navbar-clone{position:fixed!important;left:0;top:0;z-index:1008;transform:translateY(-100%);transition:transform .3s ease-in-out,background .3s,box-shadow .3s;background:rgba(255,255,255,0);padding:0!important;}
-.logoC{width:38px;}
-.kash{width:171px;height:auto;margin-left:20px;}
-@media(min-width:992px){
-  .navbar-expand-lg{flex-wrap:nowrap;justify-content:flex-start;}
-  .navbar-expand-lg .navbar-collapse{display:flex;flex-basis:auto;}
-  .navbar-expand-lg.transparent:not(.navbar-clone){padding-top:.3rem;}
-  .navbar-expand-lg.transparent.navbar-clone{padding-top:0;}
+/* One navigation for all three audiences, including narrow screens. */
+html{scroll-padding-top:84px;}
+a:focus-visible,button:focus-visible{outline:3px solid #2760c5;outline-offset:4px;}
+.mast{position:sticky;top:0;z-index:10;background:#fffffff5;border-bottom:1px solid var(--bdr);padding:env(safe-area-inset-top) 24px 0;}
+.mast .sin,.mast nav,.brand,.ft nav{display:flex;align-items:center;}
+.mast .sin{justify-content:space-between;min-height:74px;}
+.mast nav,.ft nav{gap:28px;font-size:.81rem;font-weight:600;}
+.mast nav a{padding:10px 0;color:var(--ink2);}
+.mast nav a:hover,.mast nav a:focus-visible{color:var(--blue-dk);}
+#NEWUI:has(#merchant:target) .mast a[href="#merchant"],
+#NEWUI:has(#partner:target) .mast a[href="#partner"],
+#NEWUI:has(#buyer:target) .mast a[href="#buyer"]{color:var(--blue-dk);text-decoration:underline;text-underline-offset:6px;}
+.brand{gap:12px;}
+.logoC{width:32px;}
+.kash{width:124px;height:auto;}
+.brand span{padding-left:14px;border-left:1px solid #d5deed;color:var(--mut);font:500 .85rem var(--mono);}
+.ft nav{color:white;flex-wrap:wrap;justify-content:center;}
+.intro{padding:clamp(36px,5vw,72px) 24px 44px;background:linear-gradient(145deg,#eef4ff,#f6f9ff 60%,#eef8f7);}
+.intro h1{font-size:clamp(1.7rem,4vw,2.7rem);line-height:1.13;letter-spacing:-.045em;text-align:center;color:var(--ink);}
+.intro h1 em{color:var(--blue-dk);font-style:normal;}
+.intro p{text-align:center;font-size:.95rem;line-height:1.5;margin:12px auto 34px;}
+.choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;}
+.merchant{--accent:#265cb8;--tone:#eaf1ff;}
+.partner{--accent:#6740a2;--tone:#f1edfc;}
+.buyer{--accent:#06695c;--tone:#e3f6ef;}
+.choice{display:grid;grid-template-columns:auto 1fr;grid-template-rows:auto auto 1fr auto;align-items:center;gap:12px;padding:clamp(20px,2.2vw,30px);border:1px solid #dbe5f2;box-shadow:0 6px 20px #16396708;border-radius:20px;background:white;color:var(--accent);}
+.choice svg{padding:10px;width:46px;height:46px;border-radius:14px;background:var(--tone);}
+.choice .role{font-size:.77rem;line-height:1.3;font-weight:700;}
+.choice strong,.choice .summary,.choice .path{grid-column:1/-1;}
+.choice strong{font-size:1.16rem;line-height:1.2;letter-spacing:-.03em;color:var(--ink);margin-top:5px;}
+.choice .summary{color:#4b5c72;align-self:start;font-size:.84rem;line-height:1.45;}
+.choice .path{border-top:1px solid #e6edf6;padding-top:12px;margin-top:8px;display:flex;justify-content:space-between;align-items:center;font:500 .76rem var(--mono);}
+.choice .path span{font:500 1.12rem/1 sans-serif;}
+.choice:hover,.choice:focus-visible,main:has(#merchant:target) .choice.merchant,main:has(#partner:target) .choice.partner,main:has(#buyer:target) .choice.buyer{border-color:var(--accent);box-shadow:var(--sh);}
+.setup{padding:46px 24px;background:white;outline:none;}
+.setup .sin{display:grid;grid-template-columns:1fr 1fr;gap:40px;align-items:center;}
+.setup h2{color:var(--ink);font-size:1.5rem;letter-spacing:-.025em;}
+.setup p{line-height:1.6;margin-bottom:12px;}
+.setup a{color:var(--accent);font-weight:700;}
+.setup a:hover{text-decoration:underline;}
+.endpoint{min-width:0;background:var(--tone);border-radius:16px;padding:22px;}
+.endpoint strong{font-size:.75rem;color:var(--accent);}
+.endpoint div{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:8px;}
+.endpoint code{overflow-wrap:anywhere;user-select:all;color:var(--ink);font:500 .79rem/1.5 var(--mono);}
+.endpoint button{background:var(--accent);padding:10px 14px;min-height:44px;border-radius:9px;color:white;font:600 .75rem "Space Grotesk",sans-serif;cursor:pointer;}
+.endpoint [role=status]{font-size:.76rem;color:var(--accent);}
+/* Direct links work before scripts load. Older browsers show all setup sections. */
+@supports selector(main:has(:target)){
+  .setup:not(.merchant):not(:target),main:has(.setup:not(.merchant):target) .merchant-content,main:has(.setup:not(.merchant):target) .setup.merchant{display:none;}
 }
-@media(max-width:991.98px){
-  .navbar-expand-lg .navbar-brand{padding-top:1.2rem;padding-bottom:1.2rem;}
+@media(max-width:820px){
+  .choices,.setup .sin{grid-template-columns:1fr;gap:14px;}
+  .choice{padding:16px;grid-template-columns:auto 1fr auto;grid-template-rows:auto auto auto;gap:5px 12px;}
+  .choice svg{grid-row:1/3;}
+  .choice .role,.choice strong{grid-column:2;}
+  .choice strong{margin:0;font-size:1rem;}
+  .choice .summary{grid-column:1/-1;margin-top:6px;}
+  .choice .path{grid-column:3;grid-row:1/3;font-size:0;padding:0;margin:0;border:none;}
+  .setup,.intro{padding:32px 18px;}
+  .intro p{font-size:.84rem;margin-bottom:20px;}
+  .mast{padding-inline:16px;}
+  .mast nav{gap:18px;font-size:.76rem;}
 }
+@media(max-width:600px){
+  .mast .sin{min-height:62px;}
+  .brand .kash,.brand span{display:none;}
+  .mast nav{gap:clamp(9px,3vw,16px);font-size:.7rem;}
+  .mast .logoC{width:27px;}
+  .endpoint{padding:16px;}
+  .ft nav{gap:16px;}
+}
+@media(prefers-reduced-motion:reduce){.fi0{transition:none!important;}.eyebrow::before{animation:none!important;}}
+@media print{.mast,.endpoint button{display:none;}}
 
 /* ── DESIGN TOKENS ────────────────────────────────────── */
 :root{
@@ -186,14 +298,14 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
 #NEWUI{flex:1 0 0%;}
 
 /* ── HERO ─────────────────────────────────────────────── */
-.hero{padding:112px 24px 80px;background:linear-gradient(155deg,#eef3fd 0%,#f7f9fc 45%,#fff 100%);position:relative;overflow:hidden;}
+.hero{padding:64px 24px;background:linear-gradient(155deg,#eef3fd 0%,#f7f9fc 45%,#fff 100%);position:relative;overflow:hidden;}
 .hero::before{content:'';position:absolute;top:-100px;right:-60px;width:560px;height:560px;background:radial-gradient(circle,rgba(63,120,224,.08) 0%,transparent 70%);pointer-events:none;}
 .hero-in{max-width:1140px;margin:0 auto;display:grid;grid-template-columns:1fr 1fr;gap:56px;align-items:center;}
 .eyebrow{display:inline-flex;align-items:center;gap:8px;background:var(--blue-lt);color:var(--blue);font-size:.7rem;font-weight:700;padding:5px 14px;border-radius:20px;letter-spacing:.04em;margin-bottom:18px;border:1px solid var(--blue-md);}
 .eyebrow::before{content:'';width:7px;height:7px;background:var(--blue);border-radius:50%;animation:pulse 2s ease infinite;}
 @keyframes pulse{0%,100%{opacity:1;transform:scale(1);}50%{opacity:.4;transform:scale(.65);}}
-.hero h1{font-size:2.6rem;font-weight:700;line-height:1.18;color:var(--ink);letter-spacing:-.03em;margin-bottom:16px;}
-.hero h1 em{font-style:normal;color:var(--blue);}
+.hero h2{font-size:2.6rem;font-weight:700;line-height:1.18;color:var(--ink);letter-spacing:-.03em;margin-bottom:16px;}
+.hero h2 em{font-style:normal;color:var(--blue);}
 .hero-lead{font-size:.96rem;line-height:1.65;color:var(--mut);margin-bottom:19px;max-width:500px;}
 .hero-proof{display:flex;gap:9px;flex-wrap:wrap;margin-bottom:24px;}
 .proof{display:inline-flex;align-items:center;gap:7px;background:var(--wh);border:1px solid var(--bdr);border-radius:12px;padding:8px 12px;font-size:.72rem;font-weight:700;color:var(--ink2);box-shadow:0 1px 3px rgba(30,36,50,0.06);}
@@ -315,7 +427,7 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
 .step h4{font-size:.87rem;font-weight:700;color:var(--ink);margin-bottom:5px;}
 .step p{font-size:.78rem;line-height:1.6;margin:0;}
 .urlbox{margin-top:44px;background:var(--bg);border-radius:var(--r);padding:22px 26px;border:1px solid var(--bdr);}
-.urlbox label{font-size:.7rem;color:var(--sub);font-family:var(--mono);display:block;margin-bottom:7px;}
+.urlbox strong{font-size:.7rem;color:var(--sub);font-family:var(--mono);display:block;margin-bottom:7px;}
 .urlrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
 .urlrow code{font-family:var(--mono);font-size:.84rem;color:var(--ink2);background:var(--wh);padding:9px 15px;border-radius:7px;border:1px solid var(--bdr);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 
@@ -342,18 +454,18 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
 /* ── FOOTER ───────────────────────────────────────────── */
 .ft{background:#1e2433;border-top:1px solid rgba(255,255,255,.07);padding:26px 24px;}
 .ftin{max-width:1140px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap;}
-.ftlogo{display:flex;align-items:center;gap:0;}
+.ftlogo{display:flex;align-items:center;gap:12px;}
 .ftcopy{font-size:.7rem;color:rgba(255,255,255,.22);}
 
 /* ── ANIMATIONS ───────────────────────────────────────── */
-.fi0{opacity:0;transform:translateY(18px);transition:opacity .55s ease,transform .55s ease;}
-.fi0.vis{opacity:1;transform:translateY(0);}
+.fi0{transition:opacity .55s ease,transform .55s ease;}
+.fi0.pending{opacity:0;transform:translateY(12px);}
 
 /* ── RESPONSIVE ───────────────────────────────────────── */
 @media(max-width:900px){
   .hero-in{grid-template-columns:1fr;gap:32px;}
-  .hero{padding:100px 20px 52px;}
-  .hero h1{font-size:1.9rem;}
+  .hero{padding:44px 20px;}
+  .hero h2{font-size:1.9rem;}
   .invstrip-in{grid-template-columns:1fr;}
   .uc{grid-template-columns:1fr;gap:26px;}
   .uc.rv{direction:ltr;}
@@ -372,49 +484,33 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
 </head>
 <body>
 
-<!-- ── NAVBAR CLONE (sticky) ──────────────────────────── -->
-<nav class="navbar navbar-expand-lg center-nav transparent navbar-light caret-none navbar-clone" style="padding-top:env(safe-area-inset-top)!important" aria-label="Site navigation">
-  <div class="container flex items-center justify-between !flex-nowrap px-[15px]">
-    <div class="navbar-brand w-full">
-      <a href="https://kash.click/" aria-label="Kash homepage">
-        <img src="https://kash.click/assets/img/LogoCaisse.svg" class="inline logoC" alt="Kash POS logo">
-        <img src="https://kash.click/assets/img/kash-logo4.svg" class="kash inline mr-8" alt="Kash">
+<div id="NEWUI">
+  <header class="mast">
+    <div class="sin">
+      <a class="brand" href="#connections" aria-label="Choose a Kash MCP connection">
+        <img src="https://kash.click/assets/img/LogoCaisse.svg" class="logoC" alt="Kash">
+        <img src="https://kash.click/assets/img/kash-logo4.svg" class="kash" alt="">
+        <span>MCP</span>
       </a>
+      <nav aria-label="MCP connections">${roleLinks}</nav>
     </div>
-    <div class="navbar-collapse">
-      <a href="https://kash.click" class="bp" style="white-space:nowrap;flex-shrink:0;font-size:.78rem;padding:9px 20px;">Start invoicing →</a>
-    </div>
-  </div>
-</nav>
-
-<div id="NEWUI" class="grow shrink-0">
-
-  <!-- ── HEADER NAV (original Kash structure) ─────────── -->
-  <header>
-    <nav class="navbar navbar-expand-lg center-nav transparent navbar-light caret-none absolute" style="padding-top:env(safe-area-inset-top)!important" aria-label="Primary navigation">
-      <div class="container flex items-center justify-between !flex-nowrap px-[15px]">
-        <div class="navbar-brand w-full">
-          <a href="https://kash.click/" aria-label="Kash homepage">
-            <img src="https://kash.click/assets/img/LogoCaisse.svg" class="inline logoC" alt="Kash POS logo">
-            <img src="https://kash.click/assets/img/kash-logo4.svg" class="kash inline mr-8" alt="Kash">
-          </a>
-        </div>
-        <div class="navbar-collapse">
-          <a href="https://kash.click" class="bp" style="white-space:nowrap;flex-shrink:0;font-size:.78rem;padding:9px 20px;">Start invoicing →</a>
-        </div>
-      </div>
-    </nav>
   </header>
-
-  <!-- ── HERO ─────────────────────────────────────────── -->
   <main>
-  <section class="hero" aria-labelledby="hero-heading">
+  <section class="intro" id="connections" aria-labelledby="hero-heading">
+    <div class="sin">
+      <h1 id="hero-heading">Connect your AI assistant <em>to Kash</em></h1>
+      <p>Choose how you use Kash to find the right MCP server URL and sign-in instructions.</p>
+      <div class="choices">${choices}</div>
+    </div>
+  </section>
+  ${setups}
+  <div class="merchant-content">
+  <section class="hero" aria-labelledby="invoicing-heading">
     <div class="hero-in">
       <div>
-        <div class="eyebrow">AI invoicing and POS assistant · MCP compatible</div>
-        <h1 id="hero-heading">Your <em>AI invoicing and POS assistant</em></h1>
-        <p>Connect with OAuth and choose what your assistant can read, change or send for the selected shop.</p>
-        <p class="hero-lead">Kash lets you create invoices in seconds, then manage sales, orders, inventory, customers, and reports from ChatGPT, Claude, n8n, or any MCP-compatible AI tool — all in plain language.</p>
+        <div class="eyebrow">For merchants</div>
+        <h2 id="invoicing-heading">Your <em>AI invoicing and POS assistant</em></h2>
+        <p class="hero-lead">Create invoices, check orders and manage inventory with ChatGPT, Claude, n8n or another MCP client. You decide what the assistant can do for your shop.</p>
         <div class="hero-proof" aria-label="Main benefits">
           <span class="proof"><svg width="15" height="15" viewBox="0 0 15 15" fill="none"><path d="M3 2h6l3 3v8H3V2z" stroke="#3f78e0" stroke-width="1.3"/><path d="M9 2v3h3M5 8h5M5 10.5h4" stroke="#3f78e0" stroke-width="1.3" stroke-linecap="round"/></svg> Professional invoice in seconds</span>
           <span class="proof"><svg width="15" height="15" viewBox="0 0 15 15" fill="none"><path d="M7.5 1.8a5.7 5.7 0 1 0 0 11.4 5.7 5.7 0 0 0 0-11.4z" stroke="#16a34a" stroke-width="1.3"/><path d="M5 7.8l1.6 1.6L10.3 5.5" stroke="#16a34a" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg> Built for services, retail, and hospitality</span>
@@ -714,8 +810,8 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
     <div class="sin">
       <div class="sh fi0">
         <span class="se">Getting started</span>
-        <h2 id="howto-heading">Connect Kash MCP in 3 minutes</h2>
-        <p>No code, no complex configuration. One OAuth connection and you can start by asking your AI assistant to create an invoice.</p>
+        <h2 id="howto-heading">Set up Kash for your shop</h2>
+        <p>Connect an administrator account to your preferred AI client.</p>
       </div>
       <div class="hwrap">
         <div class="steps">
@@ -724,16 +820,16 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
           <div class="step fi0"><div class="sn">3</div><h4>Ask for an invoice</h4><p>Type your request in plain language. Kash handles customers, invoice lines, orders, products and reports automatically.</p></div>
         </div>
         <div class="urlbox fi0">
-          <label>MCP server URL</label>
+          <strong>Merchant MCP server URL</strong>
           <div class="urlrow">
-            <code>https://mcp.kash.click/mcp</code>
-            <a href="https://kash.click" class="bp" style="font-size:.78rem;padding:9px 18px;flex-shrink:0;">Start invoicing → →</a>
+            <code>${connections[0].url}</code>
+            <a href="${connections[0].guide}" class="bp">Merchant guide →</a>
           </div>
         </div>
       </div>
     </div>
   </section>
-
+  </div>
   <!-- ── FAQ ───────────────────────────────────────────── -->
   <section class="sec bg-w" aria-labelledby="faq-heading">
     <div class="sin">
@@ -744,15 +840,15 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
       <div class="faqlist">
         <div class="faqitem fi0">
           <button class="faqq" aria-expanded="false">Can I create invoices with ChatGPT or Claude?<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-          <div class="faqa">Yes. Connect the Kash MCP server to an MCP-compatible AI tool, then ask it to create an invoice for a customer, a service, an order or a custom line. The assistant can also retrieve invoices and help identify unpaid ones.</div>
+          <div class="faqa">Yes. Connect the merchant MCP server to an MCP-compatible AI tool, then ask it to create an invoice for a customer, a service, an order or a custom line. The assistant can also retrieve invoices and help identify unpaid ones.</div>
         </div>
         <div class="faqitem fi0">
           <button class="faqq" aria-expanded="false">What is the Kash MCP server?<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-          <div class="faqa">The Kash MCP server is a Model Context Protocol endpoint that lets compatible AI tools read and write data in your Kash account — invoices, orders, customers, products, supplier deliveries, appointments, timeline events and settings.</div>
+          <div class="faqa">Kash offers separate Model Context Protocol connections for merchants, partner apps and shoppers. Each has its own server URL and permissions.</div>
         </div>
         <div class="faqitem fi0">
           <button class="faqq" aria-expanded="false">Which AI tools are compatible?<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-          <div class="faqa">Any tool that supports the Model Context Protocol, including Claude, ChatGPT, n8n and other MCP-compatible clients or automation platforms.</div>
+          <div class="faqa">The merchant connection works with compatible clients such as ChatGPT, Claude and n8n. The shopper pilot currently targets ChatGPT. Partner apps use their own OAuth integration.</div>
         </div>
         <div class="faqitem fi0">
           <button class="faqq" aria-expanded="false">Is it free?<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
@@ -760,11 +856,11 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
         </div>
         <div class="faqitem fi0">
           <button class="faqq" aria-expanded="false">Do I need to know how to code?<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-          <div class="faqa">No. You only need to add the MCP server URL to a compatible client and complete OAuth authorization.</div>
+          <div class="faqa">Merchants and shoppers can use a compatible AI client. Integrating a partner application requires development work on the publisher’s server.</div>
         </div>
         <div class="faqitem fi0">
           <button class="faqq" aria-expanded="false">Is my data secure?<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-          <div class="faqa">The hosted connection uses OAuth. Your AI client receives the data returned by the tools it calls. Choose a trusted client, grant only the permissions you need and revoke access in Kash at any time.</div>
+          <div class="faqa">Use the connection for your role. For private data, check which shop and permissions you authorize. Keep tokens and sign-in codes out of conversations.</div>
         </div>
       </div>
     </div>
@@ -773,24 +869,25 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
   <!-- ── CTA ───────────────────────────────────────────── -->
   <section class="sec bg-d" aria-labelledby="cta-heading">
     <div class="ctain">
-      <h2 id="cta-heading">Try your AI invoicing and POS assistant</h2>
-      <p>Create your free Kash account, connect the MCP server to your preferred AI tool, and start managing invoices, customers, orders, and reports instantly in plain language.</p>
+      <h2 id="cta-heading">Find your connection</h2>
+      <p>Choose the account and permissions that fit your task.</p>
       <div class="ctabtns">
-        <a href="https://kash.click" class="bw">Start invoicing →</a>
-        <a href="#howto-heading" class="bgo">Connect MCP server →</a>
+        <a href="#connections" class="bw">Choose a connection ↑</a>
+        <a href="https://kash.click" class="bgo">Visit Kash →</a>
       </div>
     </div>
   </section>
   </main>
 
-  <!-- ── FOOTER (original Kash structure, no nav links) ── -->
+  <!-- Footer -->
   <footer class="ft">
     <div class="ftin">
       <div class="ftlogo">
-        <img src="https://kash.click/assets/img/LogoCaisse.svg" class="inline logoC" alt="Kash">
-        <img src="https://kash.click/assets/img/kash-logo4.svg" class="kash inline" alt="Kash online cash register">
+        <img src="https://kash.click/assets/img/LogoCaisse.svg" class="logoC" alt="">
+        <img src="https://kash.click/assets/img/kash-logo4.svg" class="kash" alt="Kash online cash register">
       </div>
-      <span class="ftcopy">© 2026 kash.click — AI invoicing · Free POS Software · MCP Server · Open Standard</span>
+      <nav aria-label="More connections">${roleLinks}</nav>
+      <span class="ftcopy">© 2026 Kash.click</span>
     </div>
   </footer>
 
@@ -798,26 +895,36 @@ body{display:flex;flex-direction:column;margin:0;background-color:#fefefe;font-f
 
 <script>
 /* Scroll animations */
-const obs = new IntersectionObserver((e) => {
-  e.forEach(x => { if(x.isIntersecting){ x.target.classList.add('vis'); obs.unobserve(x.target); } });
-}, { threshold: 0.1, rootMargin: '0px 0px -28px 0px' });
-document.querySelectorAll('.fi0').forEach((el, i) => {
-  el.style.transitionDelay = (i % 4) * 0.07 + 's';
-  obs.observe(el);
-});
+if ('IntersectionObserver' in window && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+  const obs = new IntersectionObserver(entries => {
+    entries.forEach(entry => {
+      if (entry.isIntersecting) {
+        entry.target.classList.remove('pending');
+        obs.unobserve(entry.target);
+      }
+    });
+  });
+  document.querySelectorAll('.fi0').forEach((el, i) => {
+    el.classList.add('pending');
+    el.style.transitionDelay = (i % 4) * 0.07 + 's';
+    obs.observe(el);
+  });
+}
 
-/* Sticky nav */
-const clone = document.querySelector('.navbar-clone');
-window.addEventListener('scroll', () => {
-  if(window.scrollY > 80){
-    clone.style.transform = 'translateY(0)';
-    clone.style.background = 'rgba(255,255,255,0.96)';
-    clone.style.boxShadow = '0 1px 0 rgba(8,60,130,0.08)';
-    clone.style.backdropFilter = 'blur(12px)';
-  } else {
-    clone.style.transform = 'translateY(-100%)';
-  }
-}, {passive:true});
+document.querySelectorAll('.endpoint button').forEach(button => {
+  if (!navigator.clipboard?.writeText) return;
+  button.hidden = false;
+  button.addEventListener('click', async () => {
+    const field = button.closest('.endpoint');
+    const status = field.querySelector('[role=status]');
+    try {
+      await navigator.clipboard.writeText(field.querySelector('code').textContent);
+      status.textContent = 'URL copied';
+    } catch {
+      status.textContent = 'Select the URL above to copy it manually.';
+    }
+  });
+});
 
 /* FAQ accordion */
 document.querySelectorAll('.faqq').forEach(btn => {
@@ -844,6 +951,11 @@ document.querySelectorAll('.faqq').forEach(btn => {
 const app = express();
 app.disable('x-powered-by');
 mountKashOAuthMcp(app);
+mountDiscovery(app);
+app.get('/healthz', (_req, res) => {
+    const ready = Boolean(process.env.MCP_KASH_OAUTH_SERVICE_TOKEN);
+    res.set('Cache-Control', 'no-store').status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'unconfigured' });
+});
 app.use(express.json({ limit: '64kb' }));
 
 app.get("/", (req, res) => {
@@ -854,6 +966,8 @@ app.get("/", (req, res) => {
 });*/
 
 const port = Number(process.env.PORT || 8787);
-app
+const listener = app
     .listen(port, () => console.log(`MCP server running at http://localhost:${port}/mcp`))
     .on('error', (error) => { console.error('Server error:', error); process.exit(1); });
+
+shutdownOnSignal(listener);
