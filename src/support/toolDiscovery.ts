@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { createHash } from 'node:crypto';
+import { promises as fs } from 'node:fs';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { DEFAULT_NEGOTIATED_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, type ListToolsResult } from '@modelcontextprotocol/sdk/types.js';
@@ -10,18 +11,42 @@ type Load = () => Promise<ListToolsResult>;
 
 // Short, opt-in measurement on one authenticated shop. The clock starts at the
 // configured Unix timestamp, not at each restart. Never change the shared cache.
-export function importTrial(config: string | undefined, shop: string | undefined, now = Date.now()) {
+export async function importTrial(config: string | undefined, shop: string | undefined, now = Date.now()) {
     if (!config || !shop) return;
-    const match = /^([1-9][0-9]{0,18}):([0-9]{10})$/.exec(config);
+    const match = /^([1-9][0-9]{0,18}):([0-9]{10})(:steps)?$/.exec(config);
     if (!match || match[1] !== shop) return;
     const elapsed = now - Number(match[2]) * 1000;
+    if (match[3]) {
+        if (elapsed < 0 || elapsed >= 840_000) return;
+        // A root-controlled, per-run count allows refinement without restarts.
+        // No path, step or ordering is selected by the requesting MCP client.
+        const path = '/run/kash-mcp-import-' + match[2] + '.step';
+        const value = await fs.readFile(path, 'utf8').catch(() => '');
+        const step = /^([1-9][0-9]{0,2})(?::(alternate|light))?$/.exec(value.trim());
+        if (!step || Number(step[1]) > 217) return;
+        return { count: Number(step[1]), style: step[2] || 'step' };
+    }
     if (elapsed < 0 || elapsed >= 240_000) return;
     return elapsed < 120_000 ? 'count190' : 'light217';
 }
 
-export function trialCatalog(catalog: ListToolsResult, variant: ReturnType<typeof importTrial>,
+export function trialCatalog(catalog: ListToolsResult, variant: Awaited<ReturnType<typeof importTrial>>,
     keep: ReadonlySet<string>): ListToolsResult {
     if (!variant || catalog.nextCursor !== undefined || catalog.tools.length !== 217) return catalog;
+    if (typeof variant === 'object') {
+        const reads = catalog.tools.filter(t => t.annotations?.readOnlyHint === true);
+        const preferred = [...keep].map(name => reads.find(t => t.name === name)).filter(t => t !== undefined);
+        if (preferred.length !== keep.size) return catalog;
+        const other = reads.filter(t => !keep.has(t.name));
+        const writes = catalog.tools.filter(t => t.annotations?.readOnlyHint !== true);
+        const ranked = variant.style === 'alternate'
+            ? [...other.reverse(), ...preferred, ...writes.reverse()] : [...preferred, ...other, ...writes];
+        const selected = new Set(ranked.slice(0, variant.count).map(t => t.name));
+        const tools = catalog.tools.filter(t => selected.has(t.name));
+        if (tools.length !== variant.count) return catalog;
+        return { ...catalog, tools: variant.style === 'light'
+            ? tools.map(({ outputSchema, ...rest }) => rest) : tools };
+    }
     if (variant === 'light217') {
         // Output validation and actual tool registrations remain unchanged.
         return { ...catalog, tools: catalog.tools.map(({ outputSchema, ...rest }) => rest) };

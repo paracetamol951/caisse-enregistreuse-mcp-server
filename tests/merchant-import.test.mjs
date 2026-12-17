@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { promises as fs } from 'node:fs';
 import { test } from 'node:test';
 import express from 'express';
 import { mountKashOAuthMcp } from '../src/support/kashOAuthMcp.ts';
@@ -121,20 +122,73 @@ for (const version of ['2025-11-25', '2026-07-28']) {
             assert.deepEqual(await read(false), original);
             assert.deepEqual(await post(base, undefined, '/mcp/partner'), await post(full, undefined, '/mcp/partner'));
         }
+        const staged = await fixture(t, 'full', true, '123:' + now + ':steps');
+        let step = '6', reads = 0;
+        const realRead = fs.readFile.bind(fs);
+        t.mock.method(fs, 'readFile', async (file, ...args) => {
+            if (file !== '/run/kash-mcp-import-' + now + '.step') return realRead(file, ...args);
+            reads++;
+            if (step === null) throw Error('missing');
+            return step;
+        });
+        const read = async (auth = true) => (await post(staged, undefined, '/mcp', undefined, auth)).result;
+        shop = '123';
+        let previous = [];
+        for (const n of [6, 12, 24, 48, 96, 100, 101, 116, 128, 160, 190, 217]) {
+            step = String(n) + '\n';
+            const sample = await read();
+            assert.equal(logs.at(-1).variant, 'step' + n);
+            assert.equal(sample.tools.length, n);
+            const included = new Set(sample.tools.map(t => t.name));
+            assert.equal(included.size, n);
+            assert.deepEqual(sample.tools, original.tools.filter(tool => included.has(tool.name)));
+            if (n === 6) assert.deepEqual([...included].sort(), names);
+            if (n <= 116) assert(sample.tools.every(t => t.annotations.readOnlyHint));
+            for (const name of previous) assert(included.has(name));
+            previous = included;
+        }
+        step = '6:alternate';
+        const alternate = await read();
+        assert.equal(alternate.tools.length, 6);
+        assert(alternate.tools.every(t => !names.includes(t.name) && t.annotations.readOnlyHint));
+        step = '6:light';
+        assert.deepEqual((await read()).tools, original.tools.filter(t => names.includes(t.name))
+            .map(({outputSchema, ...rest}) => rest));
+        step = '1';
+        assert.deepEqual((await read()).tools.map(t => t.name), ['shop_get_capabilities']);
+        const beforePublic = reads;
+        shop = '124';
+        assert.deepEqual(await read(), original);
+        shop = '123';
+        assert.deepEqual(await read(false), original);
+        assert.deepEqual(await post(staged, undefined, '/mcp/partner'), await post(full, undefined, '/mcp/partner'));
+        assert.equal(reads, beforePublic);
+        for (step of [null, '', '0', '-1', '218', '10:unknown', '6\n7']) assert.deepEqual(await read(), original);
     });
 }
 
-test('A diagnostic window only applies to its shop for two successive two-minute intervals', () => {
+test('A diagnostic window only applies to its shop for two successive two-minute intervals', async () => {
     const config = '123:1800000000';
     const start = 1800000000000;
     for (const [delta, expected] of [[-1, undefined], [0, 'count190'], [119999, 'count190'],
         [120000, 'light217'], [239999, 'light217'], [240000, undefined]]) {
-        assert.equal(importTrial(config, '123', start + delta), expected);
+        assert.equal(await importTrial(config, '123', start + delta), expected);
     }
     for (const invalid of [undefined, '', '123', '123:abc', '124:1800000000']) {
-        assert.equal(importTrial(invalid, '123', start), undefined);
+        assert.equal(await importTrial(invalid, '123', start), undefined);
     }
-    assert.equal(importTrial(config, undefined, start), undefined);
+    assert.equal(await importTrial(config, undefined, start), undefined);
+});
+
+test('The step file is only consulted within a fixed 14-minute window for the specified shop', async t => {
+    let reads = 0;
+    t.mock.method(fs, 'readFile', async () => { reads++; return '6'; });
+    const config = '123:1800000000:steps', start = 1800000000000;
+    for (const delta of [-1, 840000, 900000]) assert.equal(await importTrial(config, '123', start + delta), undefined);
+    for (const shop of [undefined, '124']) assert.equal(await importTrial(config, shop, start), undefined);
+    assert.equal(reads, 0);
+    for (const delta of [0, 839999]) assert.deepEqual(await importTrial(config, '123', start + delta), {count:6, style:'step'});
+    assert.equal(reads, 2);
 });
 
 test('Trace early 415 responses without recording raw input or changing the response', async t => {

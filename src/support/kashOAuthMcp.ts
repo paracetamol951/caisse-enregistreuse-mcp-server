@@ -381,12 +381,13 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
                     client.request({ method: 'tools/list', params: { cursor: upstreamCursor } }, ListToolsResultSchema));
                 return { ...result, tools: result.tools.map(withSecuritySchemes) };
             });
-            const variant = !partner && mode === 'full' && cursor === undefined && req.body?.method === 'tools/list'
-                ? importTrial(trial, grant?.shopId) : undefined;
+            const variant = trial && !partner && mode === 'full' && cursor === undefined && req.body?.method === 'tools/list'
+                ? await importTrial(trial, grant?.shopId) : undefined;
             const result = paged ? discoveryPage(catalog, cursor) : trialCatalog(catalog, variant, readOnlyTools);
             if (traceDiscovery && !partner) {
                 res.locals.discoveryStats = {
-                    variant: result !== catalog && !paged ? variant : undefined,
+                    variant: result !== catalog && !paged
+                        ? (typeof variant === 'object' ? variant.style + variant.count : variant) : undefined,
                     count: result.tools.length, resultBytes: Buffer.byteLength(JSON.stringify(result)),
                     continuation: cursor !== undefined, more: result.nextCursor !== undefined,
                 };
