@@ -3,13 +3,13 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import express from 'express';
 import { mountKashOAuthMcp } from '../src/support/kashOAuthMcp.ts';
-import { discoveryPage } from '../src/support/toolDiscovery.ts';
+import { discoveryPage, importTrial } from '../src/support/toolDiscovery.ts';
 
-async function fixture(t, mode, trace = false) {
+async function fixture(t, mode, trace = false, trial = '') {
     const app = express();
     const before = process.env;
     try {
-        process.env = { ...before, MCP_KASH_TRACE_DISCOVERY: trace ? '1' : '0', MCP_KASH_OAUTH_ISSUER: 'https://issuer.example',
+        process.env = { ...before, MCP_KASH_IMPORT_TRIAL: trial, MCP_KASH_TRACE_DISCOVERY: trace ? '1' : '0', MCP_KASH_OAUTH_ISSUER: 'https://issuer.example',
             MCP_KASH_OAUTH_RESOURCE: 'https://mcp.example/mcp', MCP_KASH_OAUTH_SERVICE_TOKEN: 'x'.repeat(64) };
         if (mode === undefined) delete process.env.MCP_KASH_MERCHANT_CATALOG;
         else process.env.MCP_KASH_MERCHANT_CATALOG = mode;
@@ -31,12 +31,12 @@ for (const version of ['2025-11-25', '2026-07-28']) {
         });
         const compact = await fixture(t, 'read-only');
         const send = fetch;
-        async function post(base, cursor, path = '/mcp', call) {
+        async function post(base, cursor, path = '/mcp', call, authenticated = false) {
             const method = call ? 'tools/call' : 'tools/list';
             const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
                 'MCP-Protocol-Version': version };
             const params = call ? { name: call, arguments: {} } : { cursor };
-            if (call) headers.Authorization = 'Bearer mcp2_' + 'a'.repeat(80);
+            if (call || authenticated) headers.Authorization = 'Bearer mcp2_' + 'a'.repeat(80);
             if (version === '2026-07-28') {
                 headers['Mcp-Method'] = method;
                 if (call) headers['Mcp-Name'] = call;
@@ -86,18 +86,77 @@ for (const version of ['2025-11-25', '2026-07-28']) {
         assert.equal(logs.slice(0, -1).reduce((sum, item) => sum + item.count, 0), combined.length);
         assert.ok(!JSON.stringify(logs).includes('expired'));
         const calls = [];
+        let shop = '123';
         t.mock.method(globalThis, 'fetch', async url => {
             calls.push(new URL(url).pathname);
             return Response.json({ active: true, iss: 'https://issuer.example', aud: 'https://mcp.example/mcp',
                 scope: 'sales.write sales.read', exp: Math.floor(Date.now()/1000) + 600,
-                token_ref: 'a'.repeat(64), shop_id: '123' });
+                token_ref: 'a'.repeat(64), shop_id: shop });
         });
         const blocked = await post(compact, undefined, '/mcp', 'order_create');
         assert.ok(blocked.error || blocked.result?.isError);
         assert.match(JSON.stringify(blocked), /not found|unknown tool|not registered/i);
         assert.deepEqual(calls, ['/oauth/introspect']);
+        const now = Math.floor(Date.now() / 1000);
+        for (const [seconds, variant] of [[0, 'count190'], [130, 'light217'], [250, undefined]]) {
+            const base = await fixture(t, 'full', true, '123:' + (now - seconds));
+            const read = async (auth = true) => (await post(base, undefined, '/mcp', undefined, auth)).result;
+            shop = '123';
+            const sample = await read();
+            assert.equal(logs.at(-1).variant, variant);
+            assert.equal(logs.at(-1).count, sample.tools.length);
+            if (variant) t.diagnostic(JSON.stringify({ version, variant, count: sample.tools.length,
+                resultBytes: Buffer.byteLength(JSON.stringify(sample)) }));
+            if (variant === 'count190') {
+                assert.equal(sample.tools.length, 190);
+                assert.ok(Buffer.byteLength(JSON.stringify(sample)) > 512 * 1024);
+                assert.deepEqual(sample.tools, original.tools.filter(tool => sample.tools.some(x => x.name === tool.name)));
+                for (const name of names) assert.ok(sample.tools.some(tool => tool.name === name));
+            } else if (variant === 'light217') {
+                assert.deepEqual(sample.tools, original.tools.map(({ outputSchema, ...rest }) => rest));
+                assert.ok(Buffer.byteLength(JSON.stringify(sample)) < 470301);
+            } else assert.deepEqual(sample, original);
+            shop = '124';
+            assert.deepEqual(await read(), original);
+            assert.deepEqual(await read(false), original);
+            assert.deepEqual(await post(base, undefined, '/mcp/partner'), await post(full, undefined, '/mcp/partner'));
+        }
     });
 }
+
+test('A diagnostic window only applies to its shop for two successive two-minute intervals', () => {
+    const config = '123:1800000000';
+    const start = 1800000000000;
+    for (const [delta, expected] of [[-1, undefined], [0, 'count190'], [119999, 'count190'],
+        [120000, 'light217'], [239999, 'light217'], [240000, undefined]]) {
+        assert.equal(importTrial(config, '123', start + delta), expected);
+    }
+    for (const invalid of [undefined, '', '123', '123:abc', '124:1800000000']) {
+        assert.equal(importTrial(invalid, '123', start), undefined);
+    }
+    assert.equal(importTrial(config, undefined, start), undefined);
+});
+
+test('Trace early 415 responses without recording raw input or changing the response', async t => {
+    const base = await fixture(t, 'full', true);
+    const silent = await fixture(t, 'full');
+    const logs = [];
+    t.mock.method(console, 'info', (label, record) => {
+        if (label === 'Kash MCP discovery') logs.push(JSON.parse(record));
+    });
+    const accept = 'application/json, text/event-stream';
+    for (const host of [silent, base]) {
+        const res = await fetch(host + '/mcp', { method: 'POST', headers: { accept } });
+        assert.equal(res.status, 415);
+        assert.match((await res.json()).error.message, /application\/json/);
+    }
+    const res = await fetch(base + '/mcp', { method: 'POST', body: 'private-marker',
+        headers: { accept, 'content-type': 'text/private-marker' } });
+    assert.equal(res.status, 415);
+    await res.text();
+    assert.deepEqual(logs.map(l => [l.status, l.media, l.empty]), [[415, 'missing', true], [415, 'other', false]]);
+    assert.ok(!JSON.stringify(logs).includes('private-marker'));
+});
 
 test('Reject unrecognised modes and obsolete page cursors', async t => {
     await assert.rejects(fixture(t, 'typo'), /MCP_KASH_MERCHANT_CATALOG/);

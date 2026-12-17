@@ -10,7 +10,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { isJSONRPCRequest, isJSONRPCResultResponse, ListToolsRequestSchema, ListToolsResultSchema, type ListToolsResult, type JSONRPCMessage, type RequestId } from '@modelcontextprotocol/sdk/types.js';
-import { discoveryPage, sendDiscovery, ToolDiscovery } from './toolDiscovery.js';
+import { discoveryPage, importTrial, sendDiscovery, ToolDiscovery, trialCatalog } from './toolDiscovery.js';
 import { z } from 'zod';
 import { registerModernGuidePages } from './taskGuide.js';
 import { guideInstructions, guidePages, registerGuide, type GuideProfile } from '../resources/guide.js';
@@ -241,9 +241,11 @@ async function serveModernMcp(
 }
 
 export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
-    // Per deployment, never per user agent, OAuth grant or reviewer.
+    // The base mode applies to the deployment. Only the opt-in, time-limited
+    // import trial below can vary a full tools/list response by shop.
     const mode = process.env.MCP_KASH_MERCHANT_CATALOG ?? 'full';
     const traceDiscovery = process.env.MCP_KASH_TRACE_DISCOVERY === '1';
+    const trial = process.env.MCP_KASH_IMPORT_TRIAL;
     if (!['full', 'paged', 'read-only'].includes(mode)) throw new Error('Invalid MCP_KASH_MERCHANT_CATALOG');
     const readOnlyTools = new Set(['shop_get_capabilities', 'product_list', 'inventory_balances',
         'sales_summary', 'order_list', 'order_get']);
@@ -379,9 +381,12 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
                     client.request({ method: 'tools/list', params: { cursor: upstreamCursor } }, ListToolsResultSchema));
                 return { ...result, tools: result.tools.map(withSecuritySchemes) };
             });
-            const result = paged ? discoveryPage(catalog, cursor) : catalog;
+            const variant = !partner && mode === 'full' && cursor === undefined && req.body?.method === 'tools/list'
+                ? importTrial(trial, grant?.shopId) : undefined;
+            const result = paged ? discoveryPage(catalog, cursor) : trialCatalog(catalog, variant, readOnlyTools);
             if (traceDiscovery && !partner) {
                 res.locals.discoveryStats = {
+                    variant: result !== catalog && !paged ? variant : undefined,
                     count: result.tools.length, resultBytes: Buffer.byteLength(JSON.stringify(result)),
                     continuation: cursor !== undefined, more: result.nextCursor !== undefined,
                 };
@@ -498,6 +503,22 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
         });
         app.post(path, (req, res) => {
             res.set('Cache-Control', 'no-store');
+            // A discovery probe may fail before JSON parsing. Record only fixed categories.
+            if (traceDiscovery && !partner) {
+                const started = performance.now();
+                res.once('close', () => {
+                    if (res.statusCode !== 415) return;
+                    const media = req.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
+                    console.info('Kash MCP discovery', JSON.stringify({
+                        time: new Date().toISOString(), requestId: res.getHeader('X-Request-Id'),
+                        mode, status: 415, finished: res.writableFinished,
+                        elapsedMs: Math.round(performance.now() - started),
+                        media: !media ? 'missing' : media === 'application/json' ? 'json' : 'other',
+                        empty: req.get('Content-Length') === '0' ||
+                            (!req.get('Content-Length') && !req.get('Transfer-Encoding')),
+                    }));
+                });
+            }
             parseMcpJson(req, res, (error?: { status?: number }) => {
                 if (error) {
                     // Body-parser errors can carry fragments of the submitted JSON.
@@ -510,7 +531,7 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
                     const started = performance.now();
                     // Whitelisted discovery methods only. Never log the cursor, credentials or identity.
                     const method = req.body.method;
-                    res.once('close', () => console.info('Kash MCP discovery', JSON.stringify({
+                    res.once('close', () => res.statusCode !== 415 && console.info('Kash MCP discovery', JSON.stringify({
                         time: new Date().toISOString(), requestId: res.getHeader('X-Request-Id'),
                         mode, method, status: res.statusCode, finished: res.writableFinished,
                         elapsedMs: Math.round(performance.now() - started), ...res.locals.discoveryStats,

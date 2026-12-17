@@ -8,6 +8,32 @@ import { getLang } from '../i18n/index.js';
 type Profile = 'merchantOAuth' | 'merchantReadOnly' | 'partner';
 type Load = () => Promise<ListToolsResult>;
 
+// Short, opt-in measurement on one authenticated shop. The clock starts at the
+// configured Unix timestamp, not at each restart. Never change the shared cache.
+export function importTrial(config: string | undefined, shop: string | undefined, now = Date.now()) {
+    if (!config || !shop) return;
+    const match = /^([1-9][0-9]{0,18}):([0-9]{10})$/.exec(config);
+    if (!match || match[1] !== shop) return;
+    const elapsed = now - Number(match[2]) * 1000;
+    if (elapsed < 0 || elapsed >= 240_000) return;
+    return elapsed < 120_000 ? 'count190' : 'light217';
+}
+
+export function trialCatalog(catalog: ListToolsResult, variant: ReturnType<typeof importTrial>,
+    keep: ReadonlySet<string>): ListToolsResult {
+    if (!variant || catalog.nextCursor !== undefined || catalog.tools.length !== 217) return catalog;
+    if (variant === 'light217') {
+        // Output validation and actual tool registrations remain unchanged.
+        return { ...catalog, tools: catalog.tools.map(({ outputSchema, ...rest }) => rest) };
+    }
+    // Drop the smallest definitions so the 190-tool sample still exceeds 512 KiB.
+    const ranked = catalog.tools.filter(t => !keep.has(t.name))
+        .map(t => ({ name: t.name, size: Buffer.byteLength(JSON.stringify(t)) }))
+        .sort((a, b) => a.size - b.size || a.name.localeCompare(b.name, 'en'));
+    const omit = new Set(ranked.slice(0, 27).map(t => t.name));
+    return { ...catalog, tools: catalog.tools.filter(t => !omit.has(t.name)) };
+}
+
 // Experimental target for a tools/list result. Leave headroom for the JSON-RPC envelope.
 // The index lives only as long as the immutable public catalogue, never a request.
 const pageIndexes = new WeakMap<ListToolsResult, Map<string | undefined, ListToolsResult>>();
