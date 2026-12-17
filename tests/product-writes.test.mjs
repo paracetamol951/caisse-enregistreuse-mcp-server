@@ -43,6 +43,20 @@ for (const oauth of [true, false]) test('Product tools over ' + (oauth ? 'OAuth'
     await client.connect(clientSide);
     t.after(async () => { await client.close(); await server.close(); });
     const tools = (await client.listTools()).tools;
+    for (const name of ['product_create', 'product_update']) {
+        const fields = tools.find(t => t.name === name).inputSchema.properties.fields.properties;
+        for (const field of ['name', 'barcode', 'internal_reference']) {
+            const pattern = fields[field].pattern;
+            assert(!pattern.includes('\\p{'));
+            // JSON Schema readers need to work even without the JS Unicode flag.
+            const re = new RegExp(pattern);
+            assert(re.test('Café pêche 🍑 0012'));
+            for (let cp = 0; cp <= 255; cp++) {
+                const s = 'x' + String.fromCodePoint(cp) + 'y';
+                assert.equal(re.test(s), !/\p{Cc}/u.test(s));
+            }
+        }
+    }
     const call = (name, args) => client.callTool({ name, arguments: args });
     let payload;
     const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(payload));

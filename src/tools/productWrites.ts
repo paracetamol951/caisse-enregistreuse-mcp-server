@@ -26,9 +26,12 @@ const targeted = {
     ...confirmed, ...selection,
     expected_version: version.describe('Copy data.version from product_dependencies or product_options.'),
 };
-const code = z.string().max(64).regex(/^[^\p{Cc}]*$/u).refine(v => v.trim() === v);
+// JSON Schema carries the pattern but no JS Unicode flag. Spell out the C0,
+// DEL and C1 ranges so readers without Unicode property escapes agree.
+const noControls = /^[^\x00-\x1F\x7F-\x9F]*$/;
+const code = z.string().max(64).regex(noControls).refine(v => v.trim() === v);
 const input = z.strictObject({
-    name: z.string().min(1).max(100).regex(/^[^\p{Cc}]*$/u).refine(v => v.trim() === v),
+    name: z.string().min(1).max(100).regex(noControls).refine(v => v.trim() === v),
     price: z.string().regex(/^(?:0|[1-9]\d{0,8})(?:\.\d{1,2})?$/).describe('Sale price in the shop currency.'),
     department_id: relation.describe('Shop department ID, or 0 for none.'),
     vat_id: relation.describe('Shop VAT rate ID, or 0 to use the catalogue default.'),
