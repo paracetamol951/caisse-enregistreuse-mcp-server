@@ -429,7 +429,7 @@ const tools = [
         'Restore an archived supplier for future orders.',
         ['suppliers.write'], { supplierID: id, ...version, ...key }, written(supplier),
         ({ supplierID, expectedVersion, idempotencyKey }) => write('/suppliers/' + supplierID + '/restore',
-            idempotencyKey, { expected_version: expectedVersion }), add),
+            idempotencyKey, { expected_version: expectedVersion }), change),
     definePartnerTool('supplier_product_list', 'List sale articles for a supplier',
         'Find tracked products supplied directly or through their department, including purchase prices when available.',
         ['suppliers.read', 'catalog.read'], { supplierID: id, search, productID: id.optional(), ...partnerPaging },

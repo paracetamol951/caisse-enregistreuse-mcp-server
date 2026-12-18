@@ -216,6 +216,8 @@ test('Managed STDIO validates supplier, stock and order contracts including mixe
         { body: { ...expected, registration_number: '0012', phone: '' } });
     await check('supplier_archive', 'POST', '/suppliers/13/archive',
         { supplierID: '13', ...confirmation }, { data: { ...supplier, archived: true } }, { body: expected });
+    assert.equal(tools.supplier_restore.annotations.destructiveHint, true,
+        'Reactivation changes an existing supplier record');
     await check('supplier_restore', 'POST', '/suppliers/13/restore',
         { supplierID: '13', expectedVersion: version }, { data: supplier }, { body: expected });
     await check('supplier_product_list', 'GET', '/suppliers/13/products',
