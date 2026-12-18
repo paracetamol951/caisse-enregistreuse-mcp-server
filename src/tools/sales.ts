@@ -80,12 +80,8 @@ const salePaymentMode = z.union([
     z.string().regex(/^(?:-2|-1|0|[1-9][0-9]{0,18})$/),
 ]);
 
-export const oauthSaleCreatePayment = z.union([
-    z.number().int().safe().nonnegative(),
-    z.literal(-2),
-    z.string().regex(/^(?:-2|0|[1-9][0-9]{0,18})$/),
-]).transform((payment) => payment === -2 || payment === '-2' ? 0 : payment)
-    .optional().describe('Kash payment method ID. Omit or use 0 or -2 to save an unpaid quote.');
+// Hosted OAuth only. Keep the full salePaymentMode contract for local API-key clients.
+export const oauthDraftPayment = z.union([z.literal(0), z.literal(-2), z.literal('0'), z.literal('-2')]);
 
 const SalesCreateShape = {
     idempotencyKey: saleIdempotencyKey,

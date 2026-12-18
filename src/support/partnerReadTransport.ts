@@ -89,7 +89,11 @@ export async function callPartnerRead(
     while (true) {
         const response = await fetchPage(url);
         if (!response.ok) throw new KashReadError(response.status);
-        const text = await readText(response, plan.list === 'paged' ? 2 * 1024 * 1024 : undefined);
+        const mailbox = plan.path.startsWith('/mailbox');
+        if (mailbox && response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+            throw new KashReadError(502);
+        }
+        const text = await readText(response, mailbox ? 256 * 1024 : plan.list === 'paged' ? 2 * 1024 * 1024 : undefined);
         bytes += Buffer.byteLength(text);
         pages++;
         const contentType = response.headers.get('content-type')?.toLowerCase();

@@ -23,17 +23,18 @@ export async function importTrial(config: string | undefined, shop: string | und
         const path = '/run/kash-mcp-import-' + match[2] + '.step';
         const value = await fs.readFile(path, 'utf8').catch(() => '');
         const step = /^([1-9][0-9]{0,2})(?::(alternate|light))?$/.exec(value.trim());
-        if (!step || Number(step[1]) > 217) return;
+        if (!step) return;
         return { count: Number(step[1]), style: step[2] || 'step' };
     }
     if (elapsed < 0 || elapsed >= 240_000) return;
-    return elapsed < 120_000 ? 'count190' : 'light217';
+    return elapsed < 120_000 ? 'count190' : 'lightFull';
 }
 
 export function trialCatalog(catalog: ListToolsResult, variant: Awaited<ReturnType<typeof importTrial>>,
     keep: ReadonlySet<string>): ListToolsResult {
-    if (!variant || catalog.nextCursor !== undefined || catalog.tools.length !== 217) return catalog;
+    if (!variant || catalog.nextCursor !== undefined) return catalog;
     if (typeof variant === 'object') {
+        if (variant.count > catalog.tools.length) return catalog;
         const reads = catalog.tools.filter(t => t.annotations?.readOnlyHint === true);
         const preferred = [...keep].map(name => reads.find(t => t.name === name)).filter(t => t !== undefined);
         if (preferred.length !== keep.size) return catalog;
@@ -47,15 +48,17 @@ export function trialCatalog(catalog: ListToolsResult, variant: Awaited<ReturnTy
         return { ...catalog, tools: variant.style === 'light'
             ? tools.map(({ outputSchema, ...rest }) => rest) : tools };
     }
-    if (variant === 'light217') {
+    if (variant === 'lightFull') {
         // Output validation and actual tool registrations remain unchanged.
         return { ...catalog, tools: catalog.tools.map(({ outputSchema, ...rest }) => rest) };
     }
-    // Drop the smallest definitions so the 190-tool sample still exceeds 512 KiB.
+    // Keep the 190 largest definitions, including the mandatory read tools.
+    const excess = catalog.tools.length - 190;
+    if (excess <= 0) return catalog;
     const ranked = catalog.tools.filter(t => !keep.has(t.name))
         .map(t => ({ name: t.name, size: Buffer.byteLength(JSON.stringify(t)) }))
         .sort((a, b) => a.size - b.size || a.name.localeCompare(b.name, 'en'));
-    const omit = new Set(ranked.slice(0, 27).map(t => t.name));
+    const omit = new Set(ranked.slice(0, excess).map(t => t.name));
     return { ...catalog, tools: catalog.tools.filter(t => !omit.has(t.name)) };
 }
 

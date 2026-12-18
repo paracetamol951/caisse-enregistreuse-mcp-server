@@ -6,7 +6,7 @@ import {
 } from '../support/partnerDomainTools.js';
 import { purchaseCapabilities } from './purchases.js';
 import { detailedReportTools } from './detailedReports.js';
-import { orderDocumentTools } from './orderDocuments.js';
+import { hostedOrderDocumentDownload, orderDocumentTools } from './orderDocuments.js';
 
 export const paymentsReadScope = 'payments.read';
 const sales = 'sales.read';
@@ -72,6 +72,14 @@ export const customer = z.object({
     billing_address: address, delivery_address: address,
     delivery_same_as_billing: z.boolean(), masked_fields: z.array(z.string()),
 });
+// The managed-key STDIO contract stays intact. The hosted assistant needs
+// contact and billing details, not a customer's precise position or profile.
+const hostedAddress = address.omit({ lat: true, lng: true, commentaireadresse: true });
+export const hostedCustomer = customer.extend({
+    fields: customer.shape.fields.omit({ dateNaissance: true, blacklist: true }),
+    billing_address: hostedAddress, delivery_address: hostedAddress,
+});
+const hostedCustomerRow = customerRow.omit({ dateNaissance: true, blacklist: true, lat: true, lng: true, commentaireadresse: true });
 const orderRow = z.object({
     id: positive, cashbox_id: int, invoice_number: positive.nullable(), status: z.enum(['open', 'validated']),
     completed: z.boolean(), delivery_method_id: int, created_at: nullableText, validated_at: nullableText,
@@ -152,11 +160,13 @@ const tools = [
                 .describe('Fourteen digits. Keep leading zeros. Spaces, dots and hyphens are accepted.'),
             barcode: text(128).optional().describe('Exact customer barcode, including leading zeros.'),
             groupID: id.optional(), ...partnerPaging,
-        }, page(customerRow), ({ groupID, ...query }) => list('/customers', { ...query, group_id: groupID }), read),
+        }, page(customerRow), ({ groupID, ...query }) => list('/customers', { ...query, group_id: groupID }),
+        { ...read, oauthOutput: page(hostedCustomerRow) }),
     definePartnerTool('customer_get', 'Read a customer record',
         'Check the customer identity, billing and delivery addresses. A masked field may have a value the connection cannot read.',
         [customers], { customerID: id }, { data: customer },
-        ({ customerID }) => ({ path: '/customers/' + customerID, errorMessages }), read),
+        ({ customerID }) => ({ path: '/customers/' + customerID, errorMessages }),
+        { ...read, oauthOutput: { data: hostedCustomer } }),
     definePartnerTool('order_list', 'Find sales and invoices',
         'Find orders in the connected shop, including archives. Filter by invoice, customer, product, payment or date. Use order_get for details.',
         [sales], {
@@ -180,6 +190,12 @@ const tools = [
                 .describe('Unique blocks. customer requires customers.read and documents requires invoices.read.'),
         }, { data: order }, ({ orderID, include }) => ({
             path: '/orders/' + orderID, query: { include: include?.join(',') }, errorMessages,
+            projection: (_shop, scopes) => z.object({
+                data: !scopes ? order : order.omit({
+                    ...(!include?.includes('customer') || !scopes.has(customers) ? { customer: true as const } : {}),
+                    ...(!include?.includes('documents') || !scopes.has(invoices) ? { documents: true as const } : {}),
+                }),
+            }),
         }), read),
     definePartnerTool('payment_list', 'List recorded payments',
         'Review signed payments by local payment date, including splits, change, tips and linked reversals where recorded.',
@@ -227,5 +243,6 @@ export function registerStdioMerchantReads(server: McpServer): string[] {
 }
 
 export function registerOAuthMerchantReads(server: McpServer, options: PartnerOAuthOptions): void {
-    registerOAuthPartnerTools(server, tools, { ...options, operationScopes: additionalScopes });
+    const hosted = tools.map(tool => tool.name === 'order_document_download' ? hostedOrderDocumentDownload(options.issuer) : tool);
+    registerOAuthPartnerTools(server, hosted, { ...options, operationScopes: additionalScopes });
 }

@@ -32,7 +32,7 @@ async function fixture(t) {
     const previous = Object.entries(config).map(([key]) => [key, process.env[key]]);
     Object.assign(process.env, config);
     let response, calls = 0;
-    globalThis.fetch = async url => {
+    globalThis.fetch = async (url, options) => {
         const target = new URL(url);
         assert.equal(target.origin, issuer);
         if (target.pathname === '/oauth/introspect') return Response.json({
@@ -41,6 +41,14 @@ async function fixture(t) {
             scope: 'settings.write reports.read catalog.read catalog.write customers.read customers.write',
         });
         calls++;
+        if (target.pathname === '/workers/editClient.php') {
+            assert.equal(options.headers['Idempotency-Key'], 'client-edit-fixture-1');
+            assert.deepEqual(Object.fromEntries(options.body), { shopID: '42', id: '12', 'data[name]': 'Demo' });
+        }
+        if (target.pathname === '/workers/delClient.php') {
+            assert.equal(options.headers['Idempotency-Key'], 'client-delete-fixture-1');
+            assert.deepEqual(Object.fromEntries(options.body), { shopID: '42', id: '12', confirm: '1' });
+        }
         return Response.json(response);
     };
     t.after(() => {
@@ -87,7 +95,9 @@ test('worker acknowledgements and operation identity across both transports', as
     for (const transport of ['STDIO', 'OAuth']) {
         await t.test(transport + ' requires proof of creation and accepts ID-less edits and deletes', async () => {
             const ack = { success: true, result: 'OK' };
-            const add = data => call(transport, 'payment_mode_add', { title: 'Cash' }, data);
+            const add = data => transport === 'STDIO'
+                ? call(transport, 'payment_mode_add', { title: 'Cash' }, data)
+                : call(transport, 'client_add', { name: 'Demo', idempotencyKey: 'client-add-fixture-1' }, data);
             for (const data of [null, {}, ack, { ...ack, result: 'pending', ID: 12 }, { ...ack, ID: 0 }, { ...ack, ID: '' }, { ID: 12, success: true }]) {
                 const result = await add(data === null ? null : { ...data, note: 'PRIVATE' });
                 assert.equal(result.isError, true);
@@ -100,11 +110,32 @@ test('worker acknowledgements and operation identity across both transports', as
                 assert.deepEqual(result.structuredContent, { ...ack, ID });
                 assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
             }
-            for (const [name, args] of [['account_edit', { shopName: 'Demo' }], ['payment_mode_delete', { id: 12 }]]) {
+            const changes = transport === 'STDIO'
+                ? [['account_edit', { shopName: 'Demo' }], ['payment_mode_delete', { id: 12 }], ['client_edit', { id: 12, name: 'Demo' }], ['client_delete', { id: 12 }]]
+                : [['client_edit', { id: 12, name: 'Demo', confirm: true, idempotencyKey: 'client-edit-fixture-1' }], ['client_delete', { id: 12, confirm: true, idempotencyKey: 'client-delete-fixture-1' }]];
+            for (const [name, args] of changes) {
                 assert.equal((await call(transport, name, args, {})).isError, true);
                 assert.deepEqual((await call(transport, name, args, ack)).structuredContent, ack);
             }
         });
+        if (transport === 'STDIO') {
+            await t.test('Local product, department and VAT management remains available with a classic API key', async () => {
+                const ack = { success: true, result: 'OK' };
+                for (const [name, args, data] of [
+                    ['vat_add', { title: 'VAT', rate: 20 }, { ...ack, ID: 12 }],
+                    ['plu_add', { title: 'Demo', stock: 12 }, { ...ack, ID: 12 }],
+                    ['plu_edit', { id: 12, stock: 0 }, ack],
+                    ['plu_delete', { id: 12 }, ack],
+                    ['dept_add', { title: 'Demo' }, { ...ack, ID: 12 }],
+                    ['dept_edit', { id: 12, title: 'Demo' }, ack],
+                    ['dept_delete', { id: 12 }, ack],
+                    ['vat_edit', { id: 12, rate: 10 }, ack],
+                    ['vat_delete', { id: 12 }, ack],
+                ]) {
+                    assert.deepEqual((await call(transport, name, args, data)).structuredContent, data);
+                }
+            });
+        }
         await t.test(transport + ' rejects another operation before exposing status, rows, links or bytes', async () => {
             for (const [name, args, data] of [
                 ['get_async_operation', download, { state: 'queued', summary: 'PRIVATE' }],

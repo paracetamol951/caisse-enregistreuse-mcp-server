@@ -3,19 +3,22 @@
 For hosted merchants and partner applications. A timeout, an invalid success response or a lost connection can leave the outcome unknown. Check the original resource, payment, stock movement, operation or delivery before acting. A new key can create a second operation. Never retry a conflict blindly.
 
 * If the key belongs to a different request, reconcile the original operation.
+* For hosted merchant OAuth, persist a UUID before the first attempt. Use the same shop, profile, OAuth client and key across reconnects. A saved receipt describes the original result. Read the current resource separately. If a worker stopped after reserving the key, check the operation in Kash before any further action. Never generate a replacement key to bypass a conflict.
 * If the resource changed, read its latest version, repeat the preview where applicable and ask for confirmation again.
 * If work is in progress, wait for its status. Preserve all original arguments and preconditions for a retry of the same request.
 * For external deliveries, reconcile with the recipient or delivery log when the outcome is uncertain. Do not retry merely because a key is available.
 * A version is a precondition. It cannot replace a retry key. For orders, prefer the JSON workflow when replacing all lines.
+* For a legacy deletion or cancellation requested before the hosted tools changed, check the draft, invoice, linked credit notes and payments in Kash. Never retry through a different tool. Full cancellation of a validated sale requires the Kash register.
+* After a timeout on a former hosted settings tool, verify the shop, VAT rate or payment method in Kash.click before making any change there.
+* For former catalog workers, inspect the product and current stock in Kash.click before taking any action. Never resubmit an absolute balance as a delivery. For a previous receipt that also changed a product price, reconcile both the journal and the product card.
 
 | Tool | Effect | Recovery |
 | --- | --- | --- |
-| account_edit | Update | Read current state first. No automatic replay. |
 | agenda_appointment_create | Creation or posting | Check outcome. Only retry identical arguments with the same idempotency_key. |
 | agenda_appointment_transition | Update | Check outcome. Only retry identical arguments with the same idempotency_key. |
 | agenda_appointment_update | Update | Check outcome. Only retry identical arguments with the same idempotency_key. |
 | client_add | Creation or posting | Check outcome. Only retry identical arguments with the same idempotencyKey. |
-| client_delete | Removal or reversal | Read current state first. No automatic replay. |
+| client_delete | Irreversible anonymization | Confirm the exact customer first. Hosted calls require confirm=true. Keep idempotencyKey and the original arguments. |
 | client_edit | Update | Check outcome. Only retry identical arguments with the same idempotencyKey. |
 | confirm_catalog_import | Background job | Read the operation status and check the preview token before confirming. |
 | confirm_customer_import | Background job | Read the operation status and check the preview token before confirming. |
@@ -23,26 +26,18 @@ For hosted merchants and partner applications. A timeout, an invalid success res
 | customer_create | Creation or posting | Check outcome. Only retry identical arguments with the same idempotency_key. |
 | customer_update | Update | Check outcome. Only retry identical arguments with the same idempotency_key. |
 | delivery_transition | Update | Check outcome. Only retry identical arguments with the same idempotency_key. |
-| dept_add | Creation or posting | Read current state first. No automatic replay. |
-| dept_delete | Removal or reversal | Read current state first. No automatic replay. |
-| dept_edit | Update | Read current state first. No automatic replay. |
-| dept_group_add | Creation or posting | Read current state first. No automatic replay. |
-| dept_group_delete | Removal or reversal | Read current state first. No automatic replay. |
-| dept_group_edit | Update | Read current state first. No automatic replay. |
 | export_data_async | Background job | Check outcome. Only retry identical arguments with the same idempotencyKey. |
 | export_sales_async | Background job | Check outcome. Only retry identical arguments with the same idempotencyKey. |
-| mailbox_create_folder | Creation or posting | Read current state first. No automatic replay. |
-| mailbox_delete_folder | Removal or reversal | Read current state first. No automatic replay. |
-| mailbox_move_message | Update | Read current state first. No automatic replay. |
-| mailbox_rename_folder | Update | Read current state first. No automatic replay. |
+| mailbox_create_folder | Creation or posting | Keep idempotencyKey and the original arguments. |
+| mailbox_delete_folder | Folder deletion | Confirm the folder and the return of its messages to the inbox. Use confirm=true and keep the original idempotencyKey. |
+| mailbox_move_message | Update | Keep idempotencyKey and the original arguments. |
+| mailbox_rename_folder | Update | Keep idempotencyKey and the original arguments. |
 | mailbox_request_reply | External action | Check the same request_key and arguments for approval status. Never create a second send. |
 | mailbox_request_send | External action | Check the same request_key and arguments for approval status. Never create a second send. |
-| mailbox_update_message | Update | Read current state first. No automatic replay. |
+| mailbox_update_message | Update | Keep idempotencyKey and the original arguments. |
 | order_advance_record | Creation or posting | Check outcome. Only retry identical arguments with the same idempotency_key. |
-| order_cancel_validated | Removal or reversal | Check outcome. Only retry identical arguments with the same idempotencyKey. |
 | order_create | Creation or posting | Check outcome. Only retry identical arguments with the same idempotencyKey. |
 | order_create_json | Creation or posting | Check outcome. Only retry identical arguments with the same idempotency_key. |
-| order_delete_draft | Removal or reversal | Check outcome. Only retry identical arguments with the same idempotencyKey. |
 | order_dispatch | External action | Check delivery status first. Never resend an uncertain handoff. |
 | order_draft_discard | Removal or reversal | Check outcome. Only retry identical arguments with the same idempotency_key. |
 | order_edit | Update | Read the order before retrying with unchanged idempotencyKey. Edits append lines. |
@@ -50,17 +45,11 @@ For hosted merchants and partner applications. A timeout, an invalid success res
 | order_line_preparation_update | Update | Check outcome. Only retry identical arguments with the same idempotency_key. |
 | order_line_remove | Removal or reversal | Check outcome. Only retry identical arguments with the same idempotency_key. |
 | order_payment_record | Creation or posting | Check outcome. Only retry identical arguments with the same idempotency_key. |
-| order_remove_draft_line | Removal or reversal | Check outcome. Only retry identical arguments with the same idempotencyKey. |
 | order_return_create | Creation or posting | Check outcome. Only retry identical arguments with the same idempotency_key. |
 | order_shipment_update | Update | Check outcome. Only retry identical arguments with the same idempotency_key. |
 | order_transition | Update | Check outcome. Only retry identical arguments with the same idempotency_key. |
 | order_update | Replacement | Check outcome. Only retry identical arguments with the same idempotency_key. |
-| payment_mode_add | Creation or posting | Read current state first. No automatic replay. |
-| payment_mode_delete | Removal or reversal | Read current state first. No automatic replay. |
 | personal_voucher_issue | Creation or posting | Check outcome. Only retry identical arguments with the same idempotency_key. |
-| plu_add | Creation or posting | Check outcome. Only retry identical arguments with the same idempotencyKey. |
-| plu_delete | Removal or reversal | Read current state first. No automatic replay. |
-| plu_edit | Update | Check outcome. Only retry identical arguments with the same idempotencyKey. |
 | prepare_catalog_import | Background job | Check outcome. Only retry identical arguments with the same idempotencyKey. |
 | prepare_customer_import | Background job | Check outcome. Only retry identical arguments with the same idempotencyKey. |
 | product_archive | Removal or reversal | Check outcome. Only retry identical arguments with the same idempotency_key. |
@@ -95,22 +84,13 @@ For hosted merchants and partner applications. A timeout, an invalid success res
 | supplier_create | Creation or posting | Check outcome. Only retry identical arguments with the same idempotencyKey. |
 | supplier_restore | Update | Check outcome. Only retry identical arguments with the same idempotencyKey. |
 | supplier_update | Update | Check outcome. Only retry identical arguments with the same idempotencyKey. |
-| timeline_archive_event | Removal or reversal | Read event and expected_version. Review again if changed. |
-| timeline_archive_group | Removal or reversal | Read current state first. No automatic replay. |
+| timeline_archive_event | Removal or reversal | Keep idempotency_key and the original expected_version. |
+| timeline_archive_group | Removal or reversal | Keep idempotency_key and the original arguments. |
 | timeline_create_event | Creation or posting | Reconcile by idempotency_key or the integration_id and external_id pair. |
-| timeline_create_group | Creation or posting | Read current state first. No automatic replay. |
-| timeline_restore_event | Update | Read event and expected_version. Review again if changed. |
-| timeline_update_event | Update | Read event and expected_version. Review again if changed. |
-| timeline_update_group | Update | Read current state first. No automatic replay. |
-| variation_add | Creation or posting | Read current state first. No automatic replay. |
-| variation_choice_add | Creation or posting | Read current state first. No automatic replay. |
-| variation_choice_delete | Removal or reversal | Read current state first. No automatic replay. |
-| variation_choice_edit | Update | Read current state first. No automatic replay. |
-| variation_delete | Removal or reversal | Read current state first. No automatic replay. |
-| variation_edit | Update | Read current state first. No automatic replay. |
-| vat_add | Creation or posting | Read current state first. No automatic replay. |
-| vat_delete | Removal or reversal | Read current state first. No automatic replay. |
-| vat_edit | Update | Read current state first. No automatic replay. |
+| timeline_create_group | Creation or posting | Keep idempotency_key and the original arguments. |
+| timeline_restore_event | Update | Keep idempotency_key and the original expected_version. |
+| timeline_update_event | Update | Keep idempotency_key and the original expected_version. |
+| timeline_update_group | Update | Keep idempotency_key and the original arguments. |
 | partner_create_draft_order | Creation or posting | Check outcome. Only retry identical arguments with the same idempotency_key. |
 | partner_subscribe_order_webhooks | External action | Read current state first. No automatic replay. |
 | partner_unsubscribe_order_webhooks | External action | Read current state first. No automatic replay. |

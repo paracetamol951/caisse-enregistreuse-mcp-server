@@ -55,7 +55,9 @@ Choose a local start date within the shop’s 31-day horizon and request 1 to 7 
 }
 ```
 
-Use the gross amount before delivery. The webshop checks the order minimum before adding the automatic delivery fee. A surcharge cannot make an otherwise insufficient amount eligible. Send an RFC 3339 time with an offset and seconds set to `00`. Choose exactly one destination input. Supply a zone ID (0 means outside known zones), or replace `zone_id` with `"address": {"latitude":48.8566,"longitude":2.3522}`. Prefer the zone when known.
+Use the gross amount before delivery. The webshop checks the order minimum before adding the automatic delivery fee. A surcharge cannot make an otherwise insufficient amount eligible. Send an RFC 3339 time with an offset and seconds set to `00`.
+
+The hosted merchant connector requires the shop’s `zone_id`. Use 0 only for a destination known to be outside all zones. If the zone is unknown, check it in Kash. The connector rejects GPS coordinates. With a managed API key over STDIO the existing `address` option remains available as an alternative to `zone_id`.
 
 Check `eligible`, `minimum`, `fee`, `total`, `currency`, `valid_until` and `reasons`. A successful estimate expires after five minutes or at the handoff time, whichever comes first. Missing fees or totals do not imply free delivery. A `cart_required` reason calls for [cart pricing](cart-quotes.md) with the actual items. Its gross total already includes applicable fees. Recheck at checkout. [Order handoff planning](operations.md) requires its own version and confirmation.
 

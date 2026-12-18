@@ -1,3 +1,4 @@
+import { merchantFileFields } from '../support/merchantWorkerPrivacy.js';
 import { readJson } from '../support/responseBody.js';
 import { createHash } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -23,12 +24,14 @@ const exportScopes = {
     catalog: ['catalog.read'], customers: ['customers.read'],
 } as const;
 type OperationScope = (typeof exportScopes)[keyof typeof exportScopes][number] | 'catalog.write' | 'customers.write';
+// Sales and VAT use the same grant. Present each alternative only once.
+const exportGrants = [...new Map(Object.values(exportScopes).map(scopes => [scopes.join(' '), scopes])).values()];
 const operationType = z.enum(Object.keys(exportScopes) as (keyof typeof exportScopes)[]);
 const operationKind = z.enum(['export', 'import']);
 const submissionKey = z.string().regex(/^[A-Za-z0-9._:-]{16,128}$/)
     .describe('Stable key for this submission, such as a UUID. Keep the same key and arguments when retrying.');
 const operationId = z.string().regex(/^[a-f0-9]{32}$/).describe('ID returned when the operation was queued.');
-const previewToken = z.string().regex(/^[a-f0-9]{64}$/).describe('Token from the analyzed preview returned by get_async_operation.');
+const previewToken = z.string().regex(/^[a-f0-9]{64}$/).describe('Reference from the exact import preview approved by the merchant.');
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const MAX_IMPORT_BASE64 = 4 * Math.ceil(1048576 / 3);
 
@@ -108,12 +111,28 @@ const manifest = exportFile.omit({ contentBase64: true, part: true }).extend({
     parts: z.array(partInfo).min(2).max(32),
 });
 
+const customerPart = partInfo.omit({ sha256: true });
+const customerExport = z.object({
+    id: operationId, state: z.literal('succeeded'), customerProjection: z.literal('contacts-v1'),
+    format: z.enum(['csv', 'jsonl']), rows: z.number().int().nonnegative(),
+});
+const customerParts = z.array(customerPart).min(2).max(32)
+    .refine(parts => parts.every((entry, index) => entry.part === index + 1));
+const customerStatus = z.object({
+    id: operationId, state: importResult.shape.state,
+    kind: z.literal('export'), type: z.literal('customers'), format: customerExport.shape.format,
+    createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(), expiresAt: z.iso.datetime().nullable(),
+    summary: z.object({ rows: customerExport.shape.rows.optional(), parts: customerParts.optional() }).optional(),
+    error: z.object({ code: z.string().regex(/^[a-z0-9_]{1,100}$/) }).optional(),
+});
+
 type OperationRequest = (
     | { path: '/exports' | '/imports'; operationId?: never }
     | { path: string; operationId: string }
 ) & {
     scopes: readonly OperationScope[];
     expectedType?: string;
+    expectedKind?: 'import' | 'export';
     part?: number;
     body?: Record<string, unknown>;
     idempotencyKey?: string;
@@ -147,7 +166,7 @@ export function asyncOperationScopes(name: string, args?: unknown): OperationSco
 
 function lookup(operationId: string, kind: 'import' | 'export', type?: keyof typeof exportScopes) {
     const expectedType = type ?? (kind === 'import' ? 'catalog' : 'sales');
-    return { operationId, path: '/operations/' + operationId, expectedType, scopes: exportScopes[expectedType] };
+    return { operationId, path: '/operations/' + operationId, expectedKind: kind, expectedType, scopes: exportScopes[expectedType] };
 }
 
 function errorResult(text: string, authChallenge?: string): CallToolResult {
@@ -179,10 +198,10 @@ function registerTools(server: McpServer, send: Send, oauth: boolean): void {
                 readOnlyHint: reads,
                 destructiveHint: appliesImport,
                 idempotentHint: true,
-                openWorldHint: false,
+                openWorldHint: name === asyncOperationToolNames.confirmImport,
             },
             ...(oauth ? {
-                _meta: { securitySchemes: (scopes.length ? [scopes] : Object.values(exportScopes))
+                _meta: { securitySchemes: (scopes.length ? [scopes] : exportGrants)
                     .map((scope) => ({ type: 'oauth2', scopes: scope })) },
             } : {}),
         }, (args) => handler(args as z.infer<typeof input>));
@@ -190,12 +209,13 @@ function registerTools(server: McpServer, send: Send, oauth: boolean): void {
         tool.inputSchema = input;
     }
 
+    const salesInput = oauth ? exportInput.extend({ confirm: dataInput.shape.confirm }) : exportInput;
     register(asyncOperationToolNames.exportSales, 'Queue a Kash sales export',
         'Queue a CSV export of validated sales for the selected shop. Returns an operation ID for status and file retrieval.',
-        exportInput, ({ idempotencyKey, ...parameters }) => send({
+        salesInput, ({ idempotencyKey, from, to, cashbox_id }) => send({
             path: '/exports',
             scopes: ['reports.read'],
-            body: { type: 'sales', format: 'csv', parameters },
+            body: { type: 'sales', format: 'csv', parameters: { from, to, cashbox_id } },
             idempotencyKey,
         }));
 
@@ -212,10 +232,21 @@ function registerTools(server: McpServer, send: Send, oauth: boolean): void {
         }));
 
     register(asyncOperationToolNames.prepareCustomers, 'Preview a Kash customer import',
-        'Preview a UTF-8 CSV using customer fields such as nom, prenom, email, telephone. Include id for updates. Empty cells leave existing values unchanged. Review all rows before asking for approval.',
-        customerInput, ({ idempotencyKey, ...csv }) => send({
-            path: '/imports', scopes: ['customers.read'], body: { type: 'customers', format: 'csv', ...csv }, idempotencyKey,
-        }));
+        'Preview a UTF-8 CSV using customer fields such as nom, prenom, email, telephone. Include id for updates. Empty cells leave existing values unchanged. Review all rows before asking for approval.'
+            + (oauth ? ' Omit address comments.' : ''),
+        customerInput, ({ idempotencyKey, ...csv }) => {
+            if (oauth) {
+                // Reject the excluded column before forwarding. PHP also checks
+                // the normalized header using the actual CSV importer.
+                const header = Buffer.from(csv.contentBase64, 'base64').toString('utf8').split(/[\r\n]/, 1)[0];
+                if (/commentaireadresse/i.test(header) || csv.columns?.some(name => /^commentaireadresse$/i.test(name.trim()))) {
+                    return Promise.resolve(errorResult('Remove address comments from the customer CSV and try again.'));
+                }
+            }
+            return send({
+                path: '/imports', scopes: ['customers.read'], body: { type: 'customers', format: 'csv', ...csv }, idempotencyKey,
+            });
+        });
 
     register(asyncOperationToolNames.confirmImport, 'Apply a Kash catalog import',
         'Queue this exact catalog preview only after the user explicitly approves its changes.',
@@ -238,7 +269,8 @@ function registerTools(server: McpServer, send: Send, oauth: boolean): void {
         statusInput, ({ operationId, operationKind, operationType }) => send(lookup(operationId, operationKind, operationType)));
 
     register(asyncOperationToolNames.result, 'Get a Kash operation result',
-        'Retrieve an export as an embedded file or a manifest. For imports, read one page of preview rows or final outcomes.',
+        (oauth ? 'Customer exports return a private Kash link or a list of parts. Request a link per part. Never fetch or forward these links. Other exports return a file or manifest.'
+            : 'Retrieve an export as an embedded file or a manifest.') + ' For imports, read one page of preview rows or final outcomes.',
         resultInput, ({ operationId, operationKind, operationType, after, limit, part }) => {
             if (operationKind === 'export' && (after !== undefined || limit !== undefined)) {
                 return Promise.resolve(errorResult('Pagination applies to import results.'));
@@ -264,7 +296,11 @@ async function requestOperation(
         if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) {
             return errorResult('The Kash partner API requires HTTPS.');
         }
+        const hosted = 'X-Kash-Mcp-Token-Ref' in headers;
+        const hostedCustomers = hosted && request.expectedType === 'customers';
+        const customerDownload = hostedCustomers && request.result === 'export';
         url.searchParams.set('shop_id', shopId);
+        if (customerDownload) url.searchParams.set('delivery', 'browser');
         if (request.part !== undefined) url.searchParams.set('part', String(request.part));
         if (request.after !== undefined) url.searchParams.set('after', String(request.after));
         if (request.limit !== undefined) url.searchParams.set('limit', String(request.limit));
@@ -293,15 +329,48 @@ async function requestOperation(
             return errorResult('The Kash partner API is temporarily unavailable. Check the operation status before retrying.');
         }
 
-        const reply = envelope.parse(await readJson(response)).data;
+        if (customerDownload && response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+            await response.body?.cancel().catch(() => undefined);
+            return errorResult('Kash could not issue a private download link.');
+        }
+        const reply = envelope.parse(await readJson(response, customerDownload ? 16_384 : undefined)).data;
         if (request.operationId !== undefined && reply.id !== request.operationId) {
             return errorResult('Kash returned a different operation. Check the requested operation before retrying.');
+        }
+        if (hosted && !request.result && (request.body?.type === 'customers' && request.path === '/exports'
+            || hostedCustomers && request.expectedKind === 'export' || reply.kind === 'export' && reply.type === 'customers')) {
+            if (reply.state === 'expired') return errorResult('The customer export has expired. Request a new export.');
+            const data = customerStatus.parse(reply);
+            return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
+        }
+        if (hostedCustomers && request.result === 'import') {
+            // Legacy previews and skipped rows may contain the old address.
+            const data = importResult.parse(reply);
+            for (const row of data.rows) {
+                for (const fields of [row.before, row.after]) {
+                    if (fields && typeof fields === 'object') Reflect.deleteProperty(fields, 'commentaireadresse');
+                }
+            }
+            return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
         }
         if (request.result !== 'export') {
             const data = request.result === 'import' ? importResult.parse(reply) : operationOutput.parse(reply);
             return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
         }
 
+        // A previous PHP release may return contact data as an embedded resource.
+        // Never allow a customer file into the generic download branch.
+        if (customerDownload) {
+            const data = reply.parts !== undefined && request.part === undefined
+                ? customerExport.extend({ parts: customerParts }).parse(reply)
+                : customerExport.extend({ part: partInfo.shape.part.optional(), ...merchantFileFields(base) })
+                    .refine(file => file.part === request.part).parse(reply);
+            return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
+        }
+        if (hosted && (reply.customerProjection !== undefined || reply.type === 'customers'
+            || (typeof reply.filename === 'string' && reply.filename.startsWith('customers.')))) {
+            return errorResult('Select customers as the export type to obtain a private link.');
+        }
         if (reply.parts !== undefined && request.part === undefined) {
             const data = manifest.parse(reply);
             return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };

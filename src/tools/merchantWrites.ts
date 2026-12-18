@@ -4,7 +4,7 @@ import {
     definePartnerTool, registerOAuthPartnerTools, registerStdioPartnerTools, type PartnerOAuthOptions,
 } from '../support/partnerDomainTools.js';
 import { cartQuoteInputSchema } from './cartQuote.js';
-import { customer, order } from './merchantReads.js';
+import { customer, hostedCustomer, order } from './merchantReads.js';
 import {
     amount, change, confirmed, decimal, errorMessages, expectedTotal, external_id, id, normalize, numericId,
     orderScopes, paymentScopes, reference, replayed, version, write,
@@ -29,21 +29,28 @@ const customerFields = z.strictObject({
     adresseligne1: text(150), adresseligne2: text(150), commentaireadresse: text(200),
     codepostal: text(30), ville: text(100), pays: text(80),
 });
-const createFields = customerFields.partial().refine(fields =>
-    [fields.nom, fields.prenom, fields.email, fields.telephone, fields.telephone2, fields.rcs, fields.codeBarre].some(Boolean),
-    'Provide at least one customer identifier.');
-const updateFields = z.strictObject(Object.fromEntries(
-    Object.entries(customerFields.shape).map(([field, schema]) => [field, schema.nullable().optional()]),
-)).refine(fields => Object.keys(fields).length > 0, 'Provide at least one field to update.');
+const hostedFields = customerFields.omit({ commentaireadresse: true });
+const hasIdentifier = (fields: Partial<z.infer<typeof customerFields>>) =>
+    [fields.nom, fields.prenom, fields.email, fields.telephone, fields.telephone2, fields.rcs, fields.codeBarre].some(Boolean);
+const identifierMessage = 'Provide at least one customer identifier.';
+const createFields = customerFields.partial().refine(hasIdentifier, identifierMessage);
+const hostedCreateFields = hostedFields.partial().refine(hasIdentifier, identifierMessage);
+function updateFieldsFor(shape: Record<string, z.ZodType>) {
+    return z.strictObject(Object.fromEntries(
+        Object.entries(shape).map(([field, schema]) => [field, schema.nullable().optional()]),
+    )).refine(fields => Object.keys(fields).length > 0, 'Provide at least one field to update.');
+}
+const updateFields = updateFieldsFor(customerFields.shape);
 
 const { lines, context } = cartQuoteInputSchema.shape;
 const { quantity } = lines.element.shape;
-const operation = z.discriminatedUnion('op', [
-    lines.element.extend({ op: z.literal('add') }),
-    z.strictObject({ op: z.literal('set_quantity'), line_id: id, quantity }),
-    z.strictObject({ op: z.literal('remove'), line_id: id }),
-]);
-const operations = z.array(operation).min(1).max(100).refine(items => {
+const addLine = lines.element.extend({ op: z.literal('add') });
+const setQuantity = z.strictObject({ op: z.literal('set_quantity'), line_id: id, quantity });
+const removeLine = z.strictObject({ op: z.literal('remove'), line_id: id });
+const operation = z.discriminatedUnion('op', [addLine, setQuantity, removeLine]);
+// Hosted line removals use the dedicated action with stock confirmation.
+const hostedOperation = z.discriminatedUnion('op', [addLine, setQuantity]);
+const operationsFor = (schema: typeof operation | typeof hostedOperation) => z.array(schema).min(1).max(100).refine(items => {
     const ids = items.flatMap(item => item.op === 'add' ? [] : [item.line_id]);
     return new Set(ids).size === ids.length;
 }, 'Change each existing line at most once.');
@@ -88,23 +95,25 @@ const tools = [
     definePartnerTool('customer_create', 'Create a customer in Kash',
         'Search for duplicates with customer_list first. Confirm the identity and contact fields. This returns the saved customer and version.',
         customerScopes, { ...confirmed, external_id, fields: createFields },
-        { data: customer.extend({ external_id }), replayed }, args => write('/customers', args), create),
+        { data: customer.extend({ external_id }), replayed }, args => write('/customers', args),
+        { ...create, oauthInput: { fields: hostedCreateFields }, oauthOutput: { data: hostedCustomer.extend({ external_id }), replayed } }),
     definePartnerTool('customer_update', 'Update selected customer fields',
         'Review the customer_get result and confirm each change. Omit fields to keep them and use null to clear them. Consent fields are excluded.',
         customerScopes, { ...confirmed, customer_id: id, expected_version: version.describe('Copy data.version from customer_get.'), fields: updateFields },
-        { data: customer, replayed }, ({ customer_id, ...args }) => write('/customers/' + customer_id, args, 'PATCH'), change),
+        { data: customer, replayed }, ({ customer_id, ...args }) => write('/customers/' + customer_id, args, 'PATCH'),
+        { ...change, oauthInput: { fields: updateFieldsFor(hostedFields.shape) }, oauthOutput: { data: hostedCustomer, replayed } }),
     definePartnerTool('order_create_json', 'Create a quote or open order from a priced cart',
-        'Use calculate_cart first. Confirm the type, customer, lines and gross total. Creates an unpaid document. Record payments separately.',
+        'Confirm the type, customer, priced lines and gross total. Saving this unpaid document can immediately reserve stock. Payments are separate.',
         orderScopes, { ...confirmed, external_id, ...pricing, type: z.enum(['quote', 'open']), lines, context, cash_register_id: id.optional() },
-        { data: writtenOrder.extend({ external_id }), replayed }, args => write('/orders', args), create),
+        { data: writtenOrder.extend({ external_id }), replayed }, args => write('/orders', args), change),
     definePartnerTool('order_update', 'Update an unpaid quote or open order',
         'Read order_get with include ["lines"] only. Use its line IDs, recalculate the resulting cart and confirm changes before updating.',
-        orderScopes, { ...confirmed, order_id: id, ...pricing, operations: operations.optional(),
+        orderScopes, { ...confirmed, order_id: id, ...pricing, operations: operationsFor(operation).optional(),
             expected_version: version.describe('Copy data.snapshot_version from order_get with include ["lines"].') },
         { data: writtenOrder, replayed }, ({ order_id, ...args }) => {
             if (args.customer_id === undefined && args.operations === undefined) return { error: 'Supply operations or customer_id.' };
             return write('/orders/' + order_id, args, 'PATCH');
-        }, change),
+        }, { ...change, oauthInput: { operations: operationsFor(hostedOperation).optional() } }),
     definePartnerTool('order_payment_preview', 'Preview a payment in Kash',
         'Simulate one or more payment methods on this order. Review before, after and the effect on validation. No funds move and no payment is recorded.',
         paymentScopes, payment,

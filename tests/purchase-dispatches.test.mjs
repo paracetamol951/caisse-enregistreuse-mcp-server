@@ -74,7 +74,7 @@ test('Dispatch tools bind reviewed recipients and do not retry an uncertain hand
     assert.deepEqual(sent.structuredContent, { data: result, replayed: true });
     assert.deepEqual(calls.shift(), {
         path: '/api/partner/v1/purchase-orders/8/dispatch', method: 'POST', query: { shop_id: '23' },
-        body: { expected_version: expectedVersion, confirmation, channel: 'email' }, key: 'send-8',
+        body: { merchant_review: true, expected_version: expectedVersion, confirmation, channel: 'email' }, key: 'send-8',
     });
     assert.deepEqual((await call('purchase_dispatch_get', { dispatchID: 18 })).structuredContent.data, result);
     assert.equal(calls.shift().path, '/api/partner/v1/purchase-dispatches/18');
@@ -85,7 +85,7 @@ test('Dispatch tools bind reviewed recipients and do not retry an uncertain hand
     assert.equal(grouped.structuredContent.data.operation, 'reminder');
     assert.deepEqual(calls.shift(), {
         path: '/api/partner/v1/purchase-reminders/send', method: 'POST', query: { shop_id: '23' },
-        body: { confirmations: [confirmation] }, key: 'remind-8',
+        body: { merchant_review: true, confirmations: [confirmation] }, key: 'remind-8',
     });
     assert.deepEqual(calls, []);
 });

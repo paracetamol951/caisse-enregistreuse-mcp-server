@@ -50,8 +50,52 @@ for (const version of ['2025-11-25', '2026-07-28']) {
             return res.json();
         }
         const original = (await post(full)).result;
-        assert.ok(original.tools.length > 200);
+        assert.ok(original.tools.length > 190);
         const registered = new Set(original.tools.map(t => t.name));
+        for (const name of registered) {
+            assert.doesNotMatch(name, /^(plu|dept|dept_group|variation|variation_choice)_(add|edit|delete)$/);
+        }
+        for (const name of ['order_delete_draft', 'order_remove_draft_line', 'order_cancel_validated',
+            'account_edit', 'payment_mode_add', 'payment_mode_delete', 'vat_add', 'vat_edit', 'vat_delete']) {
+            assert.equal(registered.has(name), false, name);
+        }
+        for (const name of ['order_line_remove', 'order_draft_discard', 'order_return_create',
+            'product_create', 'product_update', 'product_archive', 'product_dependencies', 'stock_receive',
+            'account_show_infos', 'data_list_payments_modes', 'data_list_vats']) {
+            assert.equal(registered.has(name), true, name);
+        }
+        // Check the actual discovery response, including the hosted metadata overrides.
+        const byName = new Map(original.tools.map(tool => [tool.name, tool]));
+        for (const [name, destructive, external] of [
+            ['client_add', true, true], ['client_edit', true, false],
+            ['product_create', false, true], ['product_update', true, true],
+        ]) {
+            const tool = byName.get(name);
+            assert.ok(tool, name);
+            const hints = tool.annotations;
+            assert.deepEqual([hints.readOnlyHint, hints.destructiveHint, hints.openWorldHint, hints.idempotentHint],
+                [false, destructive, external, true], name);
+            assert.equal(tool.inputSchema.additionalProperties, false, name);
+            if (name.startsWith('client_')) {
+                const properties = tool.inputSchema.properties;
+                const specific = name === 'client_add' ? ['confirmWelcomeEmail'] : ['id', 'confirm'];
+                assert.deepEqual(Object.keys(properties).sort(),
+                    ['name', 'surname', 'email', 'phone', 'idempotencyKey', ...specific].sort());
+                assert.match(properties.name.description, /family name/i);
+                assert.match(properties.surname.description, /given name/i);
+                assert.doesNotMatch(JSON.stringify(tool), /passport|national id|identificationID|pieceID|birthDate|commentPrivate/i);
+                if (name === 'client_add') assert.match(tool.description, /welcome|bienvenue/i);
+            } else {
+                assert.match(tool.description, /online|en ligne/i);
+                assert.ok(tool.inputSchema.required.includes('confirm'));
+                assert.ok(tool.inputSchema.required.includes('idempotency_key'));
+                assert.equal(tool.inputSchema.properties.fields.additionalProperties, false);
+                if (name === 'product_update') {
+                    assert.ok(tool.inputSchema.required.includes('expected_version'));
+                    assert.equal(tool.inputSchema.properties.fields.minProperties, 1);
+                }
+            }
+        }
         for (const tool of original.tools) {
             assert(tool.title?.trim(), tool.name);
             assert.doesNotMatch(tool.title, /^tools\.[\w.]+$/, tool.name);
@@ -103,15 +147,23 @@ for (const version of ['2025-11-25', '2026-07-28']) {
         t.mock.method(globalThis, 'fetch', async url => {
             calls.push(new URL(url).pathname);
             return Response.json({ active: true, iss: 'https://issuer.example', aud: 'https://mcp.example/mcp',
-                scope: 'sales.write sales.read', exp: Math.floor(Date.now()/1000) + 600,
+                scope: 'sales.write sales.read settings.write settings.read catalog.write catalog.read', exp: Math.floor(Date.now()/1000) + 600,
                 token_ref: 'a'.repeat(64), shop_id: shop });
         });
         const blocked = await post(compact, undefined, '/mcp', 'order_create');
         assert.ok(blocked.error || blocked.result?.isError);
         assert.match(JSON.stringify(blocked), /not found|unknown tool|not registered/i);
         assert.deepEqual(calls, ['/oauth/introspect']);
+        // A client may still hold the old 217-tool list. Even a grant with write
+        // permissions cannot call a tool retired from the hosted registry.
+        for (const old of ['account_edit', 'plu_add', 'plu_edit', 'dept_add', 'dept_edit']) {
+            const rejected = await post(full, undefined, '/mcp', old);
+            assert.ok(rejected.error || rejected.result?.isError, old);
+            assert.match(JSON.stringify(rejected), /not found|unknown tool|not registered/i, old);
+        }
+        assert.ok(calls.every(path => path === '/oauth/introspect'));
         const now = Math.floor(Date.now() / 1000);
-        for (const [seconds, variant] of [[0, 'count190'], [130, 'light217'], [250, undefined]]) {
+        for (const [seconds, variant] of [[0, 'count190'], [130, 'lightFull'], [250, undefined]]) {
             const base = await fixture(t, 'full', true, '123:' + (now - seconds));
             const read = async (auth = true) => (await post(base, undefined, '/mcp', undefined, auth)).result;
             shop = '123';
@@ -125,7 +177,7 @@ for (const version of ['2025-11-25', '2026-07-28']) {
                 assert.ok(Buffer.byteLength(JSON.stringify(sample)) > 512 * 1024);
                 assert.deepEqual(sample.tools, original.tools.filter(tool => sample.tools.some(x => x.name === tool.name)));
                 for (const name of names) assert.ok(sample.tools.some(tool => tool.name === name));
-            } else if (variant === 'light217') {
+            } else if (variant === 'lightFull') {
                 assert.deepEqual(sample.tools, original.tools.map(({ outputSchema, ...rest }) => rest));
                 assert.ok(Buffer.byteLength(JSON.stringify(sample)) < 470301);
             } else assert.deepEqual(sample, original);
@@ -146,7 +198,7 @@ for (const version of ['2025-11-25', '2026-07-28']) {
         const read = async (auth = true) => (await post(staged, undefined, '/mcp', undefined, auth)).result;
         shop = '123';
         let previous = [];
-        for (const n of [6, 12, 24, 48, 96, 100, 101, 116, 128, 160, 190, 217]) {
+        for (const n of [6, 12, 24, 48, 96, 100, 101, 116, 128, 160, 190, original.tools.length]) {
             step = String(n) + '\n';
             const sample = await read();
             assert.equal(logs.at(-1).variant, 'step' + n);
@@ -175,7 +227,7 @@ for (const version of ['2025-11-25', '2026-07-28']) {
         assert.deepEqual(await read(false), original);
         assert.deepEqual(await post(staged, undefined, '/mcp/partner'), await post(full, undefined, '/mcp/partner'));
         assert.equal(reads, beforePublic);
-        for (step of [null, '', '0', '-1', '218', '10:unknown', '6\n7']) assert.deepEqual(await read(), original);
+        for (step of [null, '', '0', '-1', String(original.tools.length + 1), '10:unknown', '6\n7']) assert.deepEqual(await read(), original);
     });
 }
 
@@ -183,7 +235,7 @@ test('A diagnostic window only applies to its shop for two successive two-minute
     const config = '123:1800000000';
     const start = 1800000000000;
     for (const [delta, expected] of [[-1, undefined], [0, 'count190'], [119999, 'count190'],
-        [120000, 'light217'], [239999, 'light217'], [240000, undefined]]) {
+        [120000, 'lightFull'], [239999, 'lightFull'], [240000, undefined]]) {
         assert.equal(await importTrial(config, '123', start + delta), expected);
     }
     for (const invalid of [undefined, '', '123', '123:abc', '124:1800000000']) {

@@ -24,21 +24,23 @@ const confirmed = {
 };
 const targeted = {
     ...confirmed, ...selection,
-    expected_version: version.describe('Copy data.version from product_dependencies or product_options.'),
+    expected_version: version.describe('Current data.version from the product’s dependency or option details. Recheck after a conflict.'),
 };
 // JSON Schema carries the pattern but no JS Unicode flag. Spell out the C0,
 // DEL and C1 ranges so readers without Unicode property escapes agree.
 const noControls = /^[^\x00-\x1F\x7F-\x9F]*$/;
 const code = z.string().max(64).regex(noControls).refine(v => v.trim() === v);
 const input = z.strictObject({
-    name: z.string().min(1).max(100).regex(noControls).refine(v => v.trim() === v),
+    name: z.string().min(1).max(100).regex(noControls).refine(v => v.trim() === v)
+        .describe('Product name shown at checkout and on the storefront when visible.'),
     price: z.string().regex(/^(?:0|[1-9]\d{0,8})(?:\.\d{1,2})?$/).describe('Sale price in the shop currency.'),
     department_id: relation.describe('Shop department ID, or 0 for none.'),
     vat_id: relation.describe('Shop VAT rate ID, or 0 to use the catalogue default.'),
-    unit_id: id.optional().describe('From product_unit_list. Defaults to 53 (piece) for a new product.'),
+    unit_id: id.optional().describe('Inventory unit ID in this shop. Defaults to 53 (piece) for a new product.'),
     barcode: code.optional().describe('Keep leading zeroes. An empty string clears the code.'),
-    internal_reference: code.optional(),
-    shop_hidden: z.boolean().optional().describe('Hide from the online shop.'),
+    internal_reference: code.optional().describe('Shop product reference. An empty string clears the reference.'),
+    shop_hidden: z.boolean().optional().describe(
+        'True hides the item online. False allows display. Omission allows display on creation and preserves visibility on update.'),
     buying_price: productBuyingPrice.optional()
         .describe('Requires purchase_costs.read and purchase_costs.write. Never returned in this receipt.'),
 });
@@ -91,21 +93,22 @@ export const productWriteTools = [
             projection: z.object({ data: dependencies.refine(row => row.id === product_id) }),
         }), { strict: true }),
     definePartnerTool('product_create', 'Create a product in Kash',
-        'Check for duplicates and confirm the sale price, tax, department and unit. Stock starts untracked. Record stock separately.',
+        'Create one product after checking for duplicates and confirming price, tax, department, unit and visibility. An active storefront may show it immediately unless hidden. Stock starts untracked.',
         write, { ...confirmed, fields: input }, receipt, ({ idempotency_key, ...body }) => ({
             path: '/products', body, idempotencyKey: idempotency_key, errorMessages,
-        }), { ...mutation, destructive: false }),
+        }), { ...mutation, destructive: false, openWorld: true }),
     definePartnerTool('product_update', 'Update selected product fields',
-        'Read product_dependencies and confirm only the fields to change. Omit other fields. Use purchase receipts for supplier deliveries.',
-        write, { ...targeted, fields: input.partial().refine(fields => Object.keys(fields).length > 0) },
+        'Update confirmed fields at the current product version. Price and visibility can change online immediately. Omitted fields and stock quantities stay unchanged.',
+        write, { ...targeted, fields: input.partial().refine(fields => Object.keys(fields).length > 0)
+            .meta({ minProperties: 1, description: 'Only confirmed changes to this product. Omit unchanged fields.' }) },
         receipt, ({ product_id, idempotency_key, ...body }) => ({
             path: '/products/' + product_id, method: 'PATCH', body, idempotencyKey: idempotency_key, errorMessages,
             projection: z.object({ ...receipt, data: saved.refine(row => row.id === product_id) }),
-        }), mutation),
+        }), { ...mutation, openWorld: true }),
     definePartnerTool('product_archive', 'Archive a product in Kash',
-        'Check product_dependencies first. Confirm withdrawal from sale. Historical orders and stock records are retained.',
+        'Confirm withdrawal from sale, including the online shop, after checking active uses. Historical orders and stock records are retained.',
         write, targeted, { data: archived, replayed: z.boolean() }, ({ product_id, idempotency_key, ...body }) => ({
             path: '/products/' + product_id + '/archive', body, idempotencyKey: idempotency_key, errorMessages,
             projection: z.object({ data: archived.refine(row => row.id === product_id), replayed: z.boolean() }),
-        }), { ...mutation, destructive: true }),
+        }), { ...mutation, destructive: true, openWorld: true }),
 ];

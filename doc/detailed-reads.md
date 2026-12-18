@@ -45,6 +45,16 @@ Inspect `data.documents` and choose a row with `availability` equal to `availabl
 
 Replace the example `version` with `data.version` from the list. This optional value lets the connector discard a document if the order has changed. In that case list the documents again. The connector constructs the authenticated request from the two IDs and accepts no download URL.
 
+### Hosted merchant connection
+
+The result contains `order_id`, `document_id`, `version`, `open_url` and `expires_at` under `structuredContent.data`. Show the link only to the connected merchant. Keep the PDF in Kash. Never fetch the URL, forward it to a customer or use `download_path` to bypass the browser step.
+
+The user opens the link in a browser signed into the same personal Kash account. It expires within 10 minutes, at access token expiry or on revocation, whichever comes first. Kash rechecks the account, shop, permissions and document version before download. If the order has changed, list its documents again and confirm the new version.
+
+With `invoices.read`, legacy order details and successful sale operations may also include a private `document_url` for the current sale document. These links follow the same session and time restrictions. They open the current version of the sale. Use the list and download tools above to select a specific version.
+
+### Local connection with a managed API key
+
 The tool returns file metadata under `structuredContent.data` and the PDF as an embedded MCP resource. Decode `resource.blob` from Base64. The metadata includes the file name, byte size, content type, order and document IDs, order version and SHA-256 digest. The version describes order state. The digest covers the exact downloaded bytes.
 
-MCP limits PDFs to **4 MiB** and verifies their type, size and digest before returning any bytes. Larger documents up to 50 MiB require a direct authenticated API request to the listed `download_path`. Keep the credentials in the authorization header. A missing file, unavailable source or failed check returns an MCP error without attaching any document. Requesting the file does not send it to the customer.
+The local MCP limits PDFs to **4 MiB** and verifies their type, size and digest before returning any bytes. Larger documents up to 50 MiB require a direct authenticated API request to the listed `download_path`. Keep the credentials in the authorization header. A missing file, unavailable source or failed check returns an MCP error without attaching any document. Requesting the file does not send it to the customer.

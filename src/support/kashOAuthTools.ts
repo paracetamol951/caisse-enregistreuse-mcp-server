@@ -1,17 +1,14 @@
 import { checkedWorkerResult, workerOutput } from './workerOutputs.js';
+import { protectedList } from './merchantWorkerPrivacy.js';
 import { readJson, readText, orderPage } from '../support/responseBody.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { Ctx } from '../context.js';
 import { registerAuthTools } from '../tools/auth.js';
-import { registerCatalogTools } from '../tools/catalog.js';
-import { registerCatalogExtrasTools } from '../tools/catalog_extras.js';
 import { registerClientTools } from '../tools/clients.js';
 import { registerDataTools, registerDeliveryMethodsTool } from '../tools/data.js';
-import { registerPaymentModeTools } from '../tools/payment_modes.js';
-import { oauthSaleCreatePayment, oauthSalesItem, registerSalesTools, saleAddsInlineClient, saleIdempotencyKey } from '../tools/sales.js';
-import { registerVatTools } from '../tools/vats.js';
+import { oauthDraftPayment, oauthSalesItem, registerSalesTools, saleAddsInlineClient, saleIdempotencyKey } from '../tools/sales.js';
 import { cartQuoteScopes, cartQuoteToolName } from '../tools/cartQuote.js';
 import { discountVoucherToolScopes } from '../tools/discountVouchers.js';
 import { loyaltyGiftCardToolScopes } from '../tools/loyaltyGiftCards.js';
@@ -25,6 +22,7 @@ import { merchantWriteScopes } from '../tools/merchantWrites.js';
 import { mailboxScopes, mailboxTools, registerKashMailboxTools } from './kashOAuthMailboxTools.js';
 import { withKashOAuthWorker, type WorkerMethod } from './kashOAuthWorker.js';
 import { callPartnerRead, KashReadError, partnerReadPlan } from './partnerReadTransport.js';
+import { withReplayNotice } from './partnerDomainTools.js';
 import { saleWorkerResponse, saleWriteError } from './http.js';
 
 export const kashOAuthScopes = [
@@ -54,37 +52,21 @@ const toolPolicies: Record<string, Policy> = {
     data_list_variations: read('catalog.read', 'getDeclinaisons'),
     data_list_discounts: read('catalog.read', 'getDiscounts'),
     data_list_vats: read('catalog.read', 'getVATs'),
-    plu_add: write('catalog.write', 'addPlu', true),
-    plu_edit: write('catalog.write', 'editPlu', true),
-    plu_delete: write('catalog.write', 'delPlu'),
-    dept_add: write('catalog.write', 'addDept'),
-    dept_edit: write('catalog.write', 'editDept'),
-    dept_delete: write('catalog.write', 'delDept'),
-    dept_group_add: write('catalog.write', 'addGrpDept'),
-    dept_group_edit: write('catalog.write', 'editGrpDept'),
-    dept_group_delete: write('catalog.write', 'delGrpDept'),
-    variation_add: write('catalog.write', 'addVariation'),
-    variation_edit: write('catalog.write', 'editVariation'),
-    variation_delete: write('catalog.write', 'delVariation'),
-    variation_choice_add: write('catalog.write', 'addVariationItem'),
-    variation_choice_edit: write('catalog.write', 'editVariationItem'),
-    variation_choice_delete: write('catalog.write', 'delVariationItem'),
-    vat_add: write('catalog.write', 'addVat'),
-    vat_edit: write('catalog.write', 'editVat'),
-    vat_delete: write('catalog.write', 'delVat'),
+    // Legacy writes can overwrite a stock balance or change shared catalog
+    // entries without a version check. Use the confirmed product tools.
     data_list_clients: read('customers.read', 'getClients'),
     client_add: write('customers.write', 'addClient', true),
     client_edit: write('customers.write', 'editClient', true),
-    client_delete: write('customers.write', 'delClient'),
+    client_delete: write('customers.write', 'delClient', true),
     data_list_orders: read('sales.read', 'getOrders'),
     order_detail: read('sales.read', 'getOrder'),
     data_list_pending_orders: read('sales.read', 'getPending'),
     order_create: write('sales.write', 'webapp', true),
     order_edit: write('sales.write', 'editOrder', true),
-    order_delete_draft: write('sales.write', 'orderDraft', true),
-    order_remove_draft_line: write('sales.write', 'orderDraft', true),
-    order_cancel_validated: write('sales.write', 'cancelSale', true),
+    // Only the versioned merchant tools may remove draft lines or discard drafts.
+    // Full sale cancellation stays at the register. Keep local API-key tools separate.
     report_get: read('reports.read', 'getSales'),
+    // Shop settings, payment methods and VAT definitions are read-only on the hosted connection.
     account_show_infos: read('settings.read', 'getShopInfos', 'POST'),
     data_list_users: read('settings.read', 'getUsers'),
     data_list_payments_modes: read('settings.read', 'getPaymentModes'),
@@ -94,17 +76,9 @@ const toolPolicies: Record<string, Policy> = {
     data_list_delivery_methods: read('settings.read', 'getLivraisons'),
     data_list_delivery_zones: read('settings.read', 'getDeliveryZones'),
     data_list_relay_points: read('settings.read', 'getRelayDeposit'),
-    account_edit: write('settings.write', 'editShop'),
-    payment_mode_add: write('settings.write', 'addPaymentMethod'),
-    payment_mode_delete: write('settings.write', 'delPaymentMethod'),
     ...mailboxTools,
 };
 
-const restrictedShopFields = [
-    'paypalAddress', 'enable_whiteLabel', 'whiteLabelAdminUserID', 'webShopURL',
-    'prestaShopApiKey', 'prestaShopURL', 'enableYavin', 'yavinSecret', 'yavinSerial',
-    'enableVivaWallet', 'vivaWalletMerchant', 'vivaAccoundID',
-];
 export const kashProductScope = 'catalog.read';
 
 export function kashOAuthToolScopes(name: string, args?: unknown): Scope[] {
@@ -154,6 +128,39 @@ type ToolConfig = {
     annotations?: ToolAnnotations;
 };
 
+// Do not inherit the full API-key customer profile. The legacy workers map
+// name to nom and surname to prenom (includes/webservicesFields.php).
+const contactName = z.string().min(1).max(100).regex(/^[^\x00-\x1F\x7F-\x9F<>]+$/)
+    .refine(value => value.trim() !== '');
+const contactFields = {
+    name: contactName.optional().describe('Family name or business name (nom).'),
+    surname: contactName.optional().describe('Given name (prénom).'),
+    email: z.email().max(150).optional().describe('Contact email, only when requested.'),
+    phone: z.string().max(40).regex(/^\+?[0-9(). /-]+$/).refine(value => /[0-9]/.test(value)).optional()
+        .describe('Primary contact phone, only when requested.'),
+};
+const addContact = {
+    ...contactFields,
+    confirmWelcomeEmail: z.literal(true).optional().describe(
+        'Required with email. Confirm the address and possible automatic welcome email with the merchant first.'),
+};
+// The quote workers use different field names from client_add. In particular,
+// they can merge by phone/email instead of just attaching a customer to a quote.
+const quoteCustomer = z.strictObject({
+    firstname: contactFields.surname,
+    lastname: contactFields.name,
+    email: contactFields.email,
+    phone: contactFields.phone,
+    address: z.string().max(255).optional(), zip: z.string().max(32).optional(),
+    city: contactName.optional(), country: contactName.optional(),
+}).optional().describe('Only for a requested customer change. Requires customers.write. Prefer idClient for an existing contact.');
+const editContact = {
+    id: z.union([z.number().int().positive().safe(), z.string().regex(/^[1-9][0-9]{0,18}$/)])
+        .describe('Existing customer ID in the connected shop.'),
+    ...contactFields,
+    confirm: z.literal(true).describe('Only after the merchant confirms the shop, customer and exact contact changes.'),
+};
+
 async function workerResponse(response: Response, textOutput: boolean, emptyListOnNull: boolean, readOnly: boolean): Promise<unknown> {
     if (!response.ok) throw new KashReadError(response.status);
     const text = await readText(response);
@@ -195,39 +202,62 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
             const path = '/workers/' + policy.worker + '.php';
             const readOnly = policy.scope.endsWith('.read');
             const saleWrite = policy.scope === 'sales.write';
-            const schema = { ...config.inputSchema };
-            if (name === 'account_edit') {
-                for (const field of restrictedShopFields) delete schema[field];
-            }
-            if (name === 'order_create' || name === 'order_edit') {
+            const clientWrite = policy.scope === 'customers.write';
+            const addCustomer = name === 'client_add';
+            const editCustomer = name === 'client_edit';
+            const schema: Record<string, z.ZodType> = {
+                ...(addCustomer ? addContact : editCustomer ? editContact : config.inputSchema),
+            };
+            const orderWrite = name === 'order_create' || name === 'order_edit';
+            const deletion = name === 'client_delete' || name === 'mailbox_delete_folder';
+            if (name === 'client_delete') schema.id = editContact.id;
+            if (deletion) schema.confirm = z.literal(true).describe(name === 'client_delete'
+                ? 'Only after the merchant confirms irreversible anonymization of this exact customer.'
+                : 'Only after the merchant confirms deletion of this folder and return of its messages to the inbox.');
+            if (orderWrite) {
                 delete schema.idUser;
+                delete schema.publicComment;
                 const items = z.array(oauthSalesItem).max(150);
                 schema.items = (name === 'order_create' ? items.min(1) : items.optional())
                     .describe(schema.items.description ?? 'Order lines.');
-                if (name === 'order_create') schema.payment = oauthSaleCreatePayment;
-                schema.client = schema.client.describe('New customer details, used when idClient is omitted. Requires customers.write in addition to sales.write.');
+                delete schema.paymentAmount;
+                // Preserve the wire format of unpaid quotes, including their retry fingerprints.
+                schema.payment = name === 'order_create'
+                    ? oauthDraftPayment.transform(() => 0).optional().describe('Omit, or use 0 or -2 for an unpaid quote only.')
+                    : oauthDraftPayment.describe('Use -2 or 0 to edit an unpaid draft only.');
+                schema.client = quoteCustomer;
+                schema.confirmCustomerChange = z.literal(true).optional().describe(
+                    'Required for inline contact details. First confirm creation or merging into a customer matched by phone or email.');
+                schema.confirmWelcomeEmail = addContact.confirmWelcomeEmail;
             }
             if (policy.idempotency && !saleWrite) schema.idempotencyKey = saleIdempotencyKey;
 
             const output = workerOutput(name);
-            server.registerTool(name, {
+            const registered = server.registerTool(name, {
                 ...(output ? { outputSchema: output } : {}),
                 ...config,
-                ...(name === 'account_edit' ? {
-                    description: 'Update the connected shop’s identity, receipt settings, tax defaults, delivery options and storefront preferences. Review changes with the merchant first. Integration credentials cannot be configured here.',
-                } : {}),
                 inputSchema: schema,
                 annotations: {
                     idempotentHint: readOnly,
                     ...config.annotations,
                     readOnlyHint: readOnly,
                     destructiveHint: !readOnly && (config.annotations?.destructiveHint === true
-                        || name.endsWith('_edit') || name === 'order_create'),
+                        || name.endsWith('_edit') || name === 'order_create' || addCustomer),
                     ...(policy.idempotency ? { idempotentHint: true } : {}),
-                    openWorldHint: false,
+                    // A configured welcome message goes to the supplied email address.
+                    openWorldHint: addCustomer || orderWrite,
                 },
                 _meta: { securitySchemes: [{ type: 'oauth2', scopes: [policy.scope] }] },
             }, async (args) => {
+                if (orderWrite) {
+                    // Only the legacy staff override may be ignored. Never silently turn
+                    // an outdated payment request into a successful draft write.
+                    if (Object.hasOwn(args, 'publicComment')) return toolError('Public comments must be edited in Kash.');
+                    if (Object.keys(args).some(key => key !== 'idUser' && !Object.hasOwn(schema, key))) {
+                        return toolError('Unsupported draft fields. Use order_payment_preview and order_payment_record for eligible payments, or finish in Kash.');
+                    }
+                    args = Object.fromEntries(Object.entries(args).filter(([key]) => Object.hasOwn(schema, key)));
+                }
                 const required = kashOAuthToolScopes(name, args);
                 if (!grant) return toolError('Reconnect your Kash account to use this tool.', challenge(required, 'invalid_token'));
                 if (required.some((scope) => !grant.scopes.has(scope))) {
@@ -235,20 +265,61 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
                 }
                 if (!grant.shopId) return toolError('Reconnect your Kash account to use this tool.', challenge(required, 'invalid_token'));
                 const { idempotencyKey: requestKey, ...input } = args;
+                // The classic contact worker treats extra input fields as customer data.
+                if (deletion || editCustomer) delete input.confirm;
+                if (orderWrite) {
+                    const customer = input.client as z.infer<typeof quoteCustomer>;
+                    const inline = customer !== undefined && input.idClient === undefined;
+                    if (inline && ![customer.firstname, customer.lastname, customer.email, customer.phone].some(v => v?.trim())) {
+                        return toolError('A customer change requires a name, phone or email address.');
+                    }
+                    if (inline !== (input.confirmCustomerChange === true)) {
+                        return toolError('Confirm the creation or merge of the inline customer. Omit customer details and confirmations for an existing ID.');
+                    }
+                    if ((inline && customer.email !== undefined) !== (input.confirmWelcomeEmail === true)) {
+                        return toolError('Confirm the possible welcome email only for an inline customer with an email address.');
+                    }
+                    delete input.confirmCustomerChange;
+                    delete input.confirmWelcomeEmail;
+                }
+                if (addCustomer || editCustomer) {
+                    if (!Object.keys(contactFields).some(key => input[key] !== undefined)) {
+                        return toolError('Provide at least one requested contact field.');
+                    }
+                    if (addCustomer && (input.email !== undefined) !== (input.confirmWelcomeEmail === true)) {
+                        return toolError('With an email address, confirm the possible welcome email. Otherwise omit both fields.');
+                    }
+                    // This is a confirmation of the operation, never a customer attribute.
+                    delete input.confirmWelcomeEmail;
+                }
                 const shopId = grant.shopId;
                 try {
+                    let replayed = false;
                     const result = await withKashOAuthWorker({
                         shopId,
                         async call(method, workerPath, parameters) {
                             if (method !== policy.method || workerPath !== path) throw new Error('Unexpected Kash OAuth worker');
+                            // Never fetch raw CSV/HTML for these lists. Render from projected JSON.
+                            if (protectedList(name)) parameters.set('format', 'json');
                             const partner = readOnly && partnerReadPlan(path, parameters, true);
+                            if (protectedList(name) && !partner) throw new KashReadError(502);
                             if (partner) {
+                                const mailbox = policy.scope === 'mailbox.read';
+                                const search = mailbox ? partner.query?.get('search') : undefined;
+                                if (mailbox && partner.path !== '/mailbox') {
+                                    partner.query?.set('view', 'metadata');
+                                    if (search) {
+                                        partner.query?.delete('search');
+                                        partner.query?.set('search_header', '1');
+                                    }
+                                }
                                 return callPartnerRead(issuer, shopId, partner, (url) => fetch(url, {
                                     method: 'GET',
                                     headers: {
                                         Authorization: 'Bearer ' + serviceToken,
                                         'X-Kash-Mcp-Token-Ref': grant.tokenRef,
-                                        Accept: 'application/json, text/html',
+                                        Accept: mailbox ? 'application/json' : 'application/json, text/html',
+                                        ...(search ? { 'X-Kash-Mailbox-Search': encodeURIComponent(search) } : {}),
                                     },
                                     signal: AbortSignal.timeout(15000),
                                     redirect: 'error',
@@ -259,6 +330,9 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
                             else if (name.startsWith('data_list_') && parameters.has('cursor')) throw new KashReadError(400);
                             parameters.delete('key');
                             parameters.set('shopID', shopId);
+                            if (deletion && args.confirm === true) parameters.set('confirm', '1');
+                            if (orderWrite && args.confirmCustomerChange === true) parameters.set('confirmCustomerChange', '1');
+                            if ((addCustomer || orderWrite) && args.confirmWelcomeEmail === true) parameters.set('confirmWelcomeEmail', '1');
                             if (parameters.has('idboutique')) parameters.set('idboutique', shopId);
                             if (method === 'GET') url.search = parameters.toString();
                             const request = fetch(url, {
@@ -283,13 +357,21 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
                                 }
                             }
                             if (saleWrite && response.status !== 401 && response.status !== 403) {
-                                return saleWorkerResponse(response, policy.worker === 'cancelSale');
+                                return saleWorkerResponse(response);
+                            }
+                            if (name === 'client_delete' || policy.scope === 'mailbox.write') {
+                                replayed = response.headers.get('Idempotency-Replayed') === 'true';
                             }
                             const textOutput = name === 'report_get' || input.format === 'csv' || input.format === 'html';
                             return workerResponse(response, textOutput, name === 'data_list_orders', readOnly);
                         },
-                    }, () => handler(saleWrite ? args : input, {}));
-                    return output ? checkedWorkerResult(result, output, readOnly) : result;
+                    // Sales need the replay key, but the confirmation flags belong
+                    // only to the OAuth bridge and must stay out of the legacy handler.
+                    }, () => handler(saleWrite ? { ...input, idempotencyKey: requestKey } : input, {}));
+                    const checked = output ? checkedWorkerResult(result, output, readOnly, {
+                        name, issuer, scopes: grant.scopes, format: input.format,
+                    }) : result;
+                    return withReplayNotice(checked, replayed);
                 } catch (error) {
                     if (error instanceof KashMailboxLicenceRequired) {
                         return { ...toolError(error.message), structuredContent: { code: 'paid_licence_required' } };
@@ -300,24 +382,25 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
                         }
                         if (error.status === 403) return toolError('Kash denied access to this action or resource.');
                         if (error.status === 409) {
+                            if (policy.idempotency) return toolError('Write conflict. Check the original operation. Do not retry with another key.');
                             return toolError('Kash reported a conflict. Check the result before trying the action again.');
                         }
                         if (error.status < 500) return toolError('Kash rejected the action. Check the arguments and the selected resource.');
                     }
+                    if (policy.idempotency) return toolError('Outcome uncertain. Check Kash before retrying. Keep the same key and arguments.');
                     return toolError('Kash could not complete the request. Check its status before retrying a write.');
                 }
             });
+            // Reject the whole write if a stale client still sends an excluded field.
+            if (clientWrite || policy.scope.startsWith('mailbox.')) registered.inputSchema = z.strictObject(schema);
+            if (orderWrite) registered.inputSchema = z.looseObject(schema);
         },
     };
 
     registerAuthTools(adapter);
-    registerCatalogTools(adapter);
-    registerCatalogExtrasTools(adapter);
     registerClientTools(adapter);
     registerDataTools(adapter);
     registerDeliveryMethodsTool(adapter);
-    registerPaymentModeTools(adapter);
     registerSalesTools(adapter);
-    registerVatTools(adapter);
     registerKashMailboxTools(adapter.registerTool, issuer);
 }

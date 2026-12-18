@@ -77,6 +77,15 @@ for (const oauth of [true, false]) test('Product tools over ' + (oauth ? 'OAuth'
         { fields: { price: '4.30' }, confirm: false }, { fields: { price: '4.30' }, expected_version: 'stale' }]) {
         assert.equal((await call('product_update', { ...existing, ...invalid })).isError, true);
     }
+    for (const [name, args] of [['product_create', confirmed], ['product_update', existing]]) {
+        assert.equal((await call(name, { ...args, confirm: false, fields })).isError, true);
+        assert.equal((await call(name, { ...args, idempotency_key: '', fields })).isError, true);
+        for (const extra of [{ shop_hidden: 'false' }, { stock: 7 }, { identificationID: 'excluded' }]) {
+            assert.equal((await call(name, { ...args, fields: { ...fields, ...extra } })).isError, true);
+        }
+    }
+    assert.equal((await call('product_update', { ...confirmed, product_id: id, fields })).isError, true);
+    assert.equal(fetch.mock.callCount(), cases.length);
     const cost = { ...existing, fields: { buying_price: '2.1234' } };
     if (oauth) {
         const rejected = await call('product_update', cost);
@@ -90,4 +99,13 @@ for (const oauth of [true, false]) test('Product tools over ' + (oauth ? 'OAuth'
     assert.deepEqual(accepted.structuredContent.data.fields, { name: 'Thé' });
     payload.data.id = 26;
     assert.equal((await call('product_update', cost)).isError, true);
+    for (const [name, args, changes] of [
+        ['product_create', confirmed, { ...fields, shop_hidden: true }],
+        ['product_update', existing, { shop_hidden: false }],
+    ]) {
+        payload = { data: { ...saved, fields: { name: fields.name, ...changes }, changed_fields: ['shop_hidden'] }, replayed: false };
+        const result = await call(name, { ...args, idempotency_key: 'visibility-' + name, fields: changes });
+        assert.equal(result.structuredContent.data.fields.shop_hidden, changes.shop_hidden);
+        assert.deepEqual(JSON.parse(fetch.mock.calls.at(-1).arguments[1].body).fields, changes);
+    }
 });

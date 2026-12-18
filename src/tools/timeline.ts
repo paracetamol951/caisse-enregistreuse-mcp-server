@@ -11,7 +11,7 @@ const prefix = '/timeline';
 const errors = {
     version_conflict: 'This event changed. Read the current event and review the action again.',
     version_required: 'Read this event and use its current version before trying again.',
-    idempotency_conflict: 'This request key is already associated with a different event. Review the original request.',
+    idempotency_conflict: 'This request key is already associated with a different timeline request. Review the original request.',
     external_reference_conflict: 'This external event reference is already used with different data.',
     group_name_conflict: 'An active group already uses this name.',
     invalid_cursor: 'Start a new event search with the desired filters.',
@@ -19,7 +19,7 @@ const errors = {
 };
 const strict = { strict: true };
 const create = { strict: true, mutation: true, destructive: false };
-const change = { strict: true, mutation: true, destructive: true };
+const change = { strict: true, mutation: true, destructive: true, oauthReplayKey: true };
 const confirm = z.literal(true).describe('Use only after the user has confirmed this action and its scope.');
 const id = z.number().int().safe().positive();
 const cashbox = z.union([id.max(2147483647), z.literal(-9), z.literal(-99)]);
@@ -171,7 +171,7 @@ const tools = [
         { ...current, confirmed: confirm }, { id, archived: z.literal(false) },
         ({ event_id, expected_version }) => ({ path: prefix + '/events/' + event_id + '/restore', method: 'POST', ifMatch: expected_version, errorMessages: errors }), change),
     definePartnerTool('timeline_create_group', 'Create timeline group', 'Create an event group in the connected shop.', [write],
-        { name: text(80) }, { id }, body => ({ path: prefix + '/groups', body, errorMessages: errors }), { ...create, idempotent: false }),
+        { name: text(80) }, { id }, body => ({ path: prefix + '/groups', body, errorMessages: errors }), { ...create, idempotent: false, oauthReplayKey: true }),
     definePartnerTool('timeline_update_group', 'Rename timeline group', 'Rename an active event group in the connected shop.', [write],
         { group_id: id, name: text(80) }, { id },
         ({ group_id, ...body }) => ({ path: prefix + '/groups/' + group_id, method: 'PATCH', body, errorMessages: errors }), change),

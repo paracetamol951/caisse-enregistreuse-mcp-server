@@ -1,0 +1,194 @@
+﻿outil;effet;effet_exterieur_possible;droits_annonces;confirmation_obligatoire;confirmation_conditionnelle;rejeu;schema_de_sortie;controle_des_droits_2025_11_25;controle_des_droits_2026_07_28;definition_modifiee_depuis_le_debut_de_cet_audit
+account_show_infos;lecture;non;settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+agenda_appointment_create;ajout ou mise en file;non;agenda.write + agenda.read + sales.write + sales.read + catalog.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+agenda_appointment_get;lecture;non;agenda.read;;;;oui;401 local vérifié;401 local vérifié;non
+agenda_appointment_list;lecture;non;agenda.read;;;;oui;401 local vérifié;401 local vérifié;non
+agenda_appointment_transition;modification ou action irréversible;non;agenda.write + agenda.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+agenda_appointment_update;modification ou action irréversible;non;agenda.write + agenda.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+agenda_availability;lecture;non;agenda.read;;;;oui;401 local vérifié;401 local vérifié;non
+agenda_service_list;lecture;non;agenda.read;;;;oui;401 local vérifié;401 local vérifié;non
+agenda_staff_list;lecture;non;agenda.read;;;;oui;401 local vérifié;401 local vérifié;non
+calculate_cart;lecture;non;catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+client_add;modification ou action irréversible;oui;customers.write;;confirmWelcomeEmail;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+client_delete;modification ou action irréversible;non;customers.write;confirm;;idempotencyKey;oui;401 local vérifié;401 local vérifié;oui
+client_edit;modification ou action irréversible;non;customers.write;confirm;;idempotencyKey;oui;401 local vérifié;401 local vérifié;oui
+confirm_catalog_import;modification ou action irréversible;oui;catalog.write;apply;;operationId + previewToken;oui;401 local vérifié;401 local vérifié;oui
+confirm_customer_import;modification ou action irréversible;non;customers.read + customers.write;apply;;operationId + previewToken;oui;401 local vérifié;401 local vérifié;oui
+coupon_check;lecture;non;catalog.read + customers.read;;;;oui;401 local vérifié;401 local vérifié;non
+coupon_issue;modification ou action irréversible;non;catalog.write;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;oui
+courier_list;lecture;non;settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+customer_create;ajout ou mise en file;non;customers.write + customers.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+customer_get;lecture;non;customers.read;;;;oui;401 local vérifié;401 local vérifié;non
+customer_list;lecture;non;customers.read;;;;oui;401 local vérifié;401 local vérifié;non
+customer_statement;lecture;non;sales.read + payments.read + customers.read;;;;oui;401 local vérifié;401 local vérifié;non
+customer_update;modification ou action irréversible;non;customers.write + customers.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+data_list_cashboxes;lecture;non;settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_clients;lecture;non;customers.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_delivery_men;lecture;non;settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_delivery_methods;lecture;non;settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_delivery_zones;lecture;non;settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_department_groups;lecture;non;catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_departments;lecture;non;catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_discounts;lecture;non;catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_orders;lecture;non;sales.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_payments_modes;lecture;non;settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_pending_orders;lecture;non;sales.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_products;lecture;non;catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_relay_points;lecture;non;settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_tables;lecture;non;settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_users;lecture;non;settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_variations;lecture;non;catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+data_list_vats;lecture;non;catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+delivery_list;lecture;non;sales.read;;;;oui;401 local vérifié;401 local vérifié;non
+delivery_quote;lecture;non;settings.read + catalog.read;;;;oui;401 local vérifié;401 local vérifié;oui
+delivery_transition;modification ou action irréversible;non;sales.write + sales.read + settings.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+document_dispatch_get;lecture;non;sales.read + invoices.read + customers.read;;;;oui;401 local vérifié;401 local vérifié;non
+export_data_async;ajout ou mise en file;non;reports.read | sales.read | sales.read + payments.read | purchase_orders.read | expenses.read | catalog.read | customers.read;confirm;;idempotencyKey;oui;401 local vérifié;401 local vérifié;oui
+export_sales_async;ajout ou mise en file;non;reports.read;confirm;;idempotencyKey;oui;401 local vérifié;401 local vérifié;oui
+fulfillment_availability;lecture;non;settings.read + catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+get_async_operation;lecture;non;reports.read | sales.read | sales.read + payments.read | purchase_orders.read | expenses.read | catalog.read | customers.read;;;;oui;401 local vérifié;401 local vérifié;oui
+get_async_operation_result;lecture;non;reports.read | sales.read | sales.read + payments.read | purchase_orders.read | expenses.read | catalog.read | customers.read;;;;oui;401 local vérifié;401 local vérifié;oui
+gift_card_check;lecture;non;sales.read;;;;oui;401 local vérifié;401 local vérifié;non
+gift_card_list_movements;lecture;non;sales.read;;;;oui;401 local vérifié;401 local vérifié;non
+inventory_balances;lecture;non;catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+list_invoice_documents;lecture;non;invoices.read;;;;oui;401 local vérifié;401 local vérifié;non
+loyalty_get_account;lecture;non;customers.read;;;;oui;401 local vérifié;401 local vérifié;non
+loyalty_get_program;lecture;non;customers.read;;;;oui;401 local vérifié;401 local vérifié;non
+loyalty_list_movements;lecture;non;customers.read;;;;oui;401 local vérifié;401 local vérifié;non
+loyalty_quote;lecture;non;customers.read + catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+mailbox_create_folder;ajout ou mise en file;non;mailbox.write;;;idempotencyKey;oui;401 local vérifié;401 local vérifié;oui
+mailbox_delete_folder;modification ou action irréversible;non;mailbox.write;confirm;;idempotencyKey;oui;401 local vérifié;401 local vérifié;oui
+mailbox_get;lecture;non;mailbox.read;;;;oui;401 local vérifié;401 local vérifié;oui
+mailbox_get_message;lecture;non;mailbox.read;;;;oui;401 local vérifié;401 local vérifié;oui
+mailbox_list_folders;lecture;non;mailbox.read;;;;oui;401 local vérifié;401 local vérifié;oui
+mailbox_list_messages;lecture;non;mailbox.read;;;;oui;401 local vérifié;401 local vérifié;oui
+mailbox_list_replies;lecture;non;mailbox.read;;;;oui;401 local vérifié;401 local vérifié;oui
+mailbox_move_message;modification ou action irréversible;non;mailbox.write;;;idempotencyKey;oui;401 local vérifié;401 local vérifié;oui
+mailbox_open_attachment;lecture;non;mailbox.read;;;;oui;401 local vérifié;401 local vérifié;oui
+mailbox_rename_folder;modification ou action irréversible;non;mailbox.write;;;idempotencyKey;oui;401 local vérifié;401 local vérifié;oui
+mailbox_request_reply;ajout ou mise en file;non;mailbox.send;;;request_key;oui;401 local vérifié;401 local vérifié;oui
+mailbox_request_send;ajout ou mise en file;non;mailbox.send;;;request_key;oui;401 local vérifié;401 local vérifié;oui
+mailbox_update_message;modification ou action irréversible;non;mailbox.write;;;idempotencyKey;oui;401 local vérifié;401 local vérifié;oui
+material_reorder_suggest;lecture;non;materials.read + purchase_orders.read;;;;oui;401 local vérifié;401 local vérifié;non
+order_advance_record;modification ou action irréversible;non;sales.write + sales.read + payments.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+order_create;modification ou action irréversible;oui;sales.write;;confirmCustomerChange+confirmWelcomeEmail;idempotencyKey;oui;401 local vérifié;401 local vérifié;oui
+order_create_json;modification ou action irréversible;non;sales.write + sales.read + catalog.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;oui
+order_detail;lecture;non;sales.read;;;;oui;401 local vérifié;401 local vérifié;non
+order_dispatch;modification ou action irréversible;oui;sales.read + invoices.read + customers.read + invoices.send;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+order_dispatch_preview;lecture;non;sales.read + invoices.read + customers.read;;;;oui;401 local vérifié;401 local vérifié;non
+order_document_download;lecture;non;sales.read + invoices.read;;;;oui;401 local vérifié;401 local vérifié;non
+order_document_list;lecture;non;sales.read + invoices.read;;;;oui;401 local vérifié;401 local vérifié;non
+order_draft_discard;modification ou action irréversible;non;sales.write + sales.read + catalog.read;confirm+confirm_stock;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+order_edit;modification ou action irréversible;oui;sales.write;;confirmCustomerChange+confirmWelcomeEmail;idempotencyKey;oui;401 local vérifié;401 local vérifié;oui
+order_fulfillment_get;lecture;non;sales.read;;;;oui;401 local vérifié;401 local vérifié;non
+order_fulfillment_update;modification ou action irréversible;non;sales.write + sales.read + customers.read + settings.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+order_get;lecture;non;sales.read;;;;oui;401 local vérifié;401 local vérifié;non
+order_line_preparation_update;modification ou action irréversible;non;sales.write + sales.read + catalog.read;confirm+confirm_stock;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+order_line_remove;modification ou action irréversible;non;sales.write + sales.read + catalog.read;confirm+confirm_stock;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+order_list;lecture;non;sales.read;;;;oui;401 local vérifié;401 local vérifié;non
+order_payment_preview;lecture;non;sales.read + payments.read;;;;oui;401 local vérifié;401 local vérifié;non
+order_payment_record;modification ou action irréversible;non;sales.write + sales.read + payments.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+order_return_create;modification ou action irréversible;non;sales.write + sales.read + payments.read + catalog.read + catalog.write;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+order_return_list;lecture;non;sales.read + payments.read;;;;oui;401 local vérifié;401 local vérifié;non
+order_return_preview;lecture;non;sales.read + payments.read + catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+order_shipment_get;lecture;non;sales.read;;;;oui;401 local vérifié;401 local vérifié;non
+order_shipment_update;modification ou action irréversible;non;sales.write + sales.read + settings.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+order_transition;modification ou action irréversible;non;sales.write + sales.read + catalog.read;confirm+confirm_stock;confirm_invoice;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+order_update;modification ou action irréversible;non;sales.write + sales.read + catalog.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+payment_get;lecture;non;sales.read + payments.read;;;;oui;401 local vérifié;401 local vérifié;non
+payment_list;lecture;non;sales.read + payments.read;;;;oui;401 local vérifié;401 local vérifié;non
+personal_voucher_issue;modification ou action irréversible;non;customers.write;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;oui
+personal_voucher_list;lecture;non;customers.read;;;;oui;401 local vérifié;401 local vérifié;non
+personal_voucher_quote;lecture;non;customers.read + catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+plu_get;lecture;non;catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+preparation_order_list;lecture;non;sales.read;;;;oui;401 local vérifié;401 local vérifié;non
+preparation_station_list;lecture;non;sales.read;;;;oui;401 local vérifié;401 local vérifié;non
+prepare_catalog_import;ajout ou mise en file;non;catalog.read;;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+prepare_customer_import;ajout ou mise en file;non;customers.read;;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+product_archive;modification ou action irréversible;oui;catalog.write + catalog.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;oui
+product_create;ajout ou mise en file;oui;catalog.write + catalog.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+product_dependencies;lecture;non;catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+product_list;lecture;non;catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+product_options;lecture;non;catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+product_reorder_suggest;lecture;non;purchase_orders.read + catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+product_unit_list;lecture;non;catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+product_update;modification ou action irréversible;oui;catalog.write + catalog.read;confirm;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+production_batch_cancel;modification ou action irréversible;non;production.write + materials.write + catalog.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+production_batch_correct;modification ou action irréversible;non;production.write + materials.write + catalog.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+production_batch_create;modification ou action irréversible;non;production.write + materials.write + catalog.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+production_batch_get;lecture;non;production.read;;;;oui;401 local vérifié;401 local vérifié;non
+production_batch_list;lecture;non;production.read;;;;oui;401 local vérifié;401 local vérifié;non
+production_batch_preview;lecture;non;production.read + materials.read + catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+production_recipe_create;ajout ou mise en file;non;production.write;;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+production_recipe_get;lecture;non;production.read;;;;oui;401 local vérifié;401 local vérifié;non
+production_recipe_list;lecture;non;production.read;;;;oui;401 local vérifié;401 local vérifié;non
+production_recipe_replace;modification ou action irréversible;non;production.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_capabilities;lecture;non;authentification seule;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_direct_receive;modification ou action irréversible;non;receipts.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_dispatch_get;lecture;non;purchase_orders.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_expense_attachment_add;ajout ou mise en file;non;expenses.write + expense_files.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_expense_attachment_get;lecture;non;expenses.read + expense_files.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_expense_create;ajout ou mise en file;non;expenses.write;;confirmed;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_expense_get;lecture;non;expenses.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_expense_list;lecture;non;expenses.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_expense_mark_paid;modification ou action irréversible;non;expenses.read + expenses.settle;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_material_create;ajout ou mise en file;non;materials.write;;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_material_get;lecture;non;materials.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_material_initialize;modification ou action irréversible;non;materials.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_material_list;lecture;non;materials.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_material_update;modification ou action irréversible;non;materials.write;;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_material_value;modification ou action irréversible;non;materials.write + purchase_costs.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_order_cancel;modification ou action irréversible;non;purchase_orders.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_order_close_remainder;modification ou action irréversible;non;purchase_orders.write + receipts.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_order_create_draft;ajout ou mise en file;non;purchase_orders.write;;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_order_dispatch;modification ou action irréversible;oui;purchase_orders.send + purchase_orders.write + purchase_costs.read;confirmation+confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_order_dispatch_preview;lecture;non;purchase_orders.read + suppliers.read + purchase_costs.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_order_get;lecture;non;purchase_orders.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_order_list;lecture;non;purchase_orders.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_order_mark_sent;modification ou action irréversible;non;purchase_orders.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_order_pdf;lecture;non;purchase_orders.read + purchase_costs.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_order_receipt_preview;lecture;non;purchase_orders.read + receipts.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_order_receive;modification ou action irréversible;non;purchase_orders.read + receipts.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_order_reminder_list;lecture;non;purchase_orders.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_order_reopen_remainder;modification ou action irréversible;non;purchase_orders.write + receipts.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_order_replace_draft;modification ou action irréversible;non;purchase_orders.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_reminder_preview;lecture;non;purchase_orders.read + suppliers.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_reminder_send;modification ou action irréversible;oui;purchase_orders.read + purchase_orders.send;confirmations+confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+purchase_stock_lot_list;lecture;non;purchase_orders.read + catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+purchase_stock_valuation;lecture;non;purchase_orders.read + purchase_costs.read;;;;oui;401 local vérifié;401 local vérifié;non
+receivable_list;lecture;non;sales.read + payments.read;;;;oui;401 local vérifié;401 local vérifié;non
+report_get;lecture;non;reports.read;;;;oui;401 local vérifié;401 local vérifié;non
+report_sales_breakdown;lecture;non;reports.read;;;;oui;401 local vérifié;401 local vérifié;non
+report_vat;lecture;non;reports.read;;;;oui;401 local vérifié;401 local vérifié;non
+sales_summary;lecture;non;reports.read;;;;oui;401 local vérifié;401 local vérifié;non
+shipment_list;lecture;non;sales.read;;;;oui;401 local vérifié;401 local vérifié;non
+shop_get_capabilities;lecture;non;authentification seule;;;;oui;401 local vérifié;401 local vérifié;non
+stock_receipt_cancel;modification ou action irréversible;non;receipts.read + receipts.correct;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+stock_receipt_correct;modification ou action irréversible;non;receipts.read + receipts.correct;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+stock_receipt_get;lecture;non;receipts.read;;;;oui;401 local vérifié;401 local vérifié;non
+stock_receipt_list;lecture;non;receipts.read;;;;oui;401 local vérifié;401 local vérifié;non
+stock_receive;modification ou action irréversible;non;catalog.read + catalog.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+supplier_archive;modification ou action irréversible;non;suppliers.write;confirmed;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+supplier_create;ajout ou mise en file;non;suppliers.write;;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+supplier_get;lecture;non;suppliers.read;;;;oui;401 local vérifié;401 local vérifié;non
+supplier_import_preview;lecture;non;suppliers.read + suppliers.write;;;;oui;401 local vérifié;401 local vérifié;non
+supplier_list;lecture;non;suppliers.read;;;;oui;401 local vérifié;401 local vérifié;non
+supplier_product_list;lecture;non;suppliers.read + catalog.read;;;;oui;401 local vérifié;401 local vérifié;non
+supplier_restore;modification ou action irréversible;non;suppliers.write;;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+supplier_update;modification ou action irréversible;non;suppliers.write;;;idempotencyKey;oui;401 local vérifié;401 local vérifié;non
+timeline_archive_event;modification ou action irréversible;non;timeline.write | settings.write;confirmed;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+timeline_archive_group;modification ou action irréversible;non;timeline.write | settings.write;confirmed;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+timeline_create_event;ajout ou mise en file;non;timeline.write | settings.write;;;idempotency_key ou paire externe;oui;401 local vérifié;401 local vérifié;non
+timeline_create_group;ajout ou mise en file;non;timeline.write | settings.write;;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+timeline_event_growth;lecture;non;reports.read;;;;oui;401 local vérifié;401 local vérifié;non
+timeline_get_event;lecture;non;timeline.read | settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+timeline_get_range;lecture;non;reports.read;;;;oui;401 local vérifié;401 local vérifié;non
+timeline_list_cash_registers;lecture;non;timeline.read | settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+timeline_list_events;lecture;non;timeline.read | settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+timeline_list_groups;lecture;non;timeline.read | settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+timeline_restore_event;modification ou action irréversible;non;timeline.write | settings.write;confirmed;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+timeline_sales;lecture;non;reports.read;;;;oui;401 local vérifié;401 local vérifié;non
+timeline_update_event;modification ou action irréversible;non;timeline.write | settings.write;;confirmed;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+timeline_update_group;modification ou action irréversible;non;timeline.write | settings.write;;;idempotency_key;oui;401 local vérifié;401 local vérifié;non
+webshop_opening_hours_get;lecture;non;settings.read;;;;oui;401 local vérifié;401 local vérifié;non
+webshop_status_get;lecture;non;settings.read;;;;oui;401 local vérifié;401 local vérifié;non

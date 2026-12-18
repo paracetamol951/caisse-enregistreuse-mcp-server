@@ -171,16 +171,19 @@ test('HTTP OAuth sends partner operations for the introspected shop and checks i
         assert.equal(annotations.readOnlyHint, [tools.status, tools.result].includes(name), name);
         assert.equal(annotations.destructiveHint, [tools.confirmImport, tools.confirmCustomers].includes(name), name);
     }
-    const unauthorized = await request('tools/call', {
-        name: tools.exportSales,
-        arguments: { ...salesDates, idempotencyKey: requestKey },
-    }, '');
+    const sales = { ...salesDates, idempotencyKey: requestKey, confirm: true };
+    const unauthorized = await request('tools/call', { name: tools.exportSales, arguments: sales }, '');
     assert.equal(unauthorized.status, 401);
     assert.match(unauthorized.headers.get('www-authenticate'), /scope="reports.read"/);
+    for (const confirm of [undefined, false, 'true', 1, null]) {
+        const denied = await call(tools.exportSales, { ...sales, confirm });
+        assert.equal(denied.result.isError, true);
+        assert.match(denied.result.content[0].text, /confirm/);
+    }
     assert.deepEqual(requests, []);
 
-    assert.equal((await call(tools.exportSales, { ...salesDates, idempotencyKey: requestKey })).result.structuredContent.id, exportId);
-    assert.equal((await call(tools.exportSales, { ...salesDates, idempotencyKey: requestKey })).result.structuredContent.id, exportId);
+    assert.equal((await call(tools.exportSales, sales)).result.structuredContent.id, exportId);
+    assert.equal((await call(tools.exportSales, sales)).result.structuredContent.id, exportId);
     assert.equal((await call(tools.status, { operationId: exportId, operationKind: 'export' })).result.structuredContent.state, 'succeeded');
 
     const exported = (await call(tools.result, { operationId: exportId, operationKind: 'export' })).result;
@@ -279,7 +282,9 @@ test('STDIO preserves legacy registrations and uses managed keys for asynchronou
     assert.equal(legacyTools.includes(tools.exportSales), false);
 
     const managed = await start(partnerKey);
-    const managedTools = (await managed.listTools()).tools.map(({ name }) => name);
+    const managedList = (await managed.listTools()).tools;
+    const managedTools = managedList.map(({ name }) => name);
+    assert.equal(managedList.find(tool => tool.name === tools.exportSales).inputSchema.properties.confirm, undefined);
     assert.ok(managedTools.includes('report_get'));
     for (const name of Object.values(tools)) assert.ok(managedTools.includes(name));
     const queued = await managed.callTool({

@@ -7,7 +7,7 @@ import {
 import {
     additionalInventoryScopes, inventoryID as productID, inventoryIdText as id, inventoryTools, productReference,
 } from './inventory.js';
-import { priceProvidedForUpdate, priceRequired, receiptBodyLimit, receiptPriceFields, receiptPriceScopes } from './productCosts.js';
+import { hostedReceiptPriceFields, priceProvidedForUpdate, priceRequired, receiptBodyLimit, receiptPriceFields, receiptPriceScopes } from './productCosts.js';
 
 const candidates = z.object({ product_ids: z.array(id).min(1).max(200), truncated: z.boolean() });
 const ambiguous = (field: string) => (error: unknown, status: number) => {
@@ -26,10 +26,11 @@ const quantity = z.union([z.string().regex(decimal), z.number().positive().max(9
     .refine(value => Number(value) > 0 && Number(value) <= 999999999 && decimal.test(String(value)),
         'Use a positive quantity up to 999999999 with at most five decimal places.')
     .describe('Quantity to add in the product stock unit, up to five decimal places. Use whole numbers for pieces (unitID 53).');
-const lines = z.array(z.strictObject({ productID, quantity, ...receiptPriceFields })
+const receiptLines = (prices: typeof receiptPriceFields | typeof hostedReceiptPriceFields) => z.array(z.strictObject({ productID, quantity, ...prices })
     .refine(priceProvidedForUpdate, priceRequired)).min(1).max(500)
     .refine(items => new Set(items.map(item => String(item.productID))).size === items.length,
         'Combine quantities for the same product into one line.');
+const lines = receiptLines(receiptPriceFields);
 const receipt = z.object({
     receiptID: id,
     items: z.array(z.object({
@@ -68,8 +69,8 @@ const receipts = [
                 'Supplier name must be at most 160 characters.').optional().describe('Supplier name for the receipt journal.'),
             items: lines.describe('One to 500 unique products identified by ID. Use plu_get to resolve each barcode first.'),
             idempotencyKey: partnerIdempotencyKey,
-        }, { data: receipt, replayed: z.boolean() }, ({ idempotencyKey, ...body }) => ({
-            path: '/stock-receipts', body, idempotencyKey, maxBodyBytes: receiptBodyLimit,
+        }, { data: receipt, replayed: z.boolean() }, ({ idempotencyKey, items, supplier }) => ({
+            path: '/stock-receipts', body: { supplier, items }, idempotencyKey, maxBodyBytes: receiptBodyLimit,
             errorMessages: {
                 product_not_found: 'One or more products are unavailable in this shop. Verify their IDs.',
                 stock_disabled: 'Article stock tracking is disabled for this shop.',
@@ -78,7 +79,10 @@ const receipts = [
                 costs_unavailable: 'Check purchase price tracking, shop currency and licence before submitting a priced receipt.',
                 idempotency_conflict: 'This key was used with different delivery details. Check the original receipt before continuing.',
             },
-        }), { strict: true, mutation: true, destructive: true }),
+        }), { strict: true, mutation: true, destructive: true, oauthInput: {
+            items: receiptLines(hostedReceiptPriceFields).describe('One to 500 unique products identified by ID.'),
+            confirmed: z.literal(true).describe('Only after the merchant confirms the shop, products, units, quantities and any costs.'),
+        } }),
 ];
 
 const unavailable = 'Kash could not confirm the result. Retry a stock receipt only with the same idempotencyKey and arguments.';

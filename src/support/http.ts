@@ -287,7 +287,8 @@ export async function saleWorkerResponse(
     if (payload.success === true) sale.success = true;
     const { articleID } = payload;
     if (typeof articleID === 'number' && Number.isSafeInteger(articleID) && articleID > 0) sale.articleID = articleID;
-    for (const field of ['receiptLink', 'invoice', 'quote', 'paymentLink', 'stripePaymentLink']) {
+    const fields = getKashOAuthWorker() ? ['document_url'] : ['receiptLink', 'invoice', 'quote', 'paymentLink', 'stripePaymentLink'];
+    for (const field of fields) {
         if (typeof payload[field] === 'string') sale[field] = payload[field];
     }
     return { content: [{ type: 'text', text: JSON.stringify(sale, null, 2) }], structuredContent: sale };

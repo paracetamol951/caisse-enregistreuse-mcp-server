@@ -1,11 +1,12 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { merchantFileFields } from '../support/merchantWorkerPrivacy.js';
 import { purchaseMaterialTools } from './purchaseMaterials.js';
 import { purchaseExpenseTools } from './purchaseExpenses.js';
 import { purchaseProductionTools } from './purchaseProduction.js';
 import { purchaseDispatchTools } from './purchaseDispatches.js';
 import { purchaseSupplierFileTools } from './purchaseSupplierFiles.js';
-import { priceProvidedForUpdate, priceRequired, receiptBodyLimit, receiptPriceFields, receiptPriceScopes } from './productCosts.js';
+import { hostedReceiptPriceFields, priceProvidedForUpdate, priceRequired, receiptBodyLimit, receiptPriceFields, receiptPriceScopes } from './productCosts.js';
 import {
     definePartnerTool, partnerIdempotencyKey, partnerPaging, partnerPagination, registerOAuthPartnerTools,
     registerStdioPartnerTools, type PartnerOAuthOptions,
@@ -98,8 +99,8 @@ const draftLines = uniqueLines(z.union([
 const packFormat = /^[0-9]{1,9}(?:\.[0-9]{1,6})?$/;
 const packSize = decimal(packFormat).optional().describe('Stock units per pack. Defaults to the material order pack, current receipt pack on correction, otherwise one.');
 const packs = { packs: decimal(packFormat), packSize, packName: z.string().max(40).optional() };
-const directLines = z.array(z.discriminatedUnion('destination', [
-    z.strictObject({ ...packs, destination: z.literal('article'), productID: id, ...receiptPriceFields })
+const directReceiptLines = (prices: typeof receiptPriceFields | typeof hostedReceiptPriceFields) => z.array(z.discriminatedUnion('destination', [
+    z.strictObject({ ...packs, destination: z.literal('article'), productID: id, ...prices })
         .refine(priceProvidedForUpdate, priceRequired),
     z.strictObject({
         ...packs, destination: z.literal('material'), materialID: id,
@@ -113,6 +114,7 @@ const directLines = z.array(z.discriminatedUnion('destination', [
         : [line.destination === 'article' ? 'article:' + line.productID : 'material:' + line.materialID]);
     return new Set(refs).size === refs.length;
 }, 'Combine quantities for the same product or material.');
+const directLines = directReceiptLines(receiptPriceFields);
 const receiptInput = {
     orderID: id, ...version,
     lines: uniqueLines(z.strictObject({
@@ -349,7 +351,9 @@ const tools = [
     definePartnerTool('purchase_order_receive', 'Receive a delivery against a purchase order',
         'Record the reviewed delivery once against its order lines. Adds article or material stock and keeps outstanding quantities open. Never also record a direct receipt. Retry only with identical arguments and key.',
         ['purchase_orders.read', 'receipts.write'], { ...receiptInput, ...key }, written(delivery),
-        args => write('/purchase-orders/' + args.orderID + '/receipts', args.idempotencyKey, receiptBody(args)), change),
+        args => write('/purchase-orders/' + args.orderID + '/receipts', args.idempotencyKey, receiptBody(args)), { ...change, oauthInput: {
+            confirmed: z.literal(true).describe('Only after the merchant confirms the preview for this order version and these exact lines.'),
+        } }),
     definePartnerTool('purchase_order_close_remainder', 'Close the outstanding purchase order quantities',
         'After the user confirms that the remaining quantities will never arrive, close the outstanding balance of a partially received order. Adds no stock.',
         ['purchase_orders.write', 'receipts.write'], { orderID: id, ...version, ...reason, ...key, ...confirm }, written(delivery),
@@ -365,7 +369,7 @@ const tools = [
         ['receipts.write'], { supplier: z.string().max(160).optional(), lines: directLines, ...key, ...confirm }, written(receipt),
         ({ supplier, lines, idempotencyKey }) => ({
             ...write('/stock-receipts', idempotencyKey, { supplier, lines: directBody(lines) }), maxBodyBytes: receiptBodyLimit,
-        }), change),
+        }), { ...change, oauthInput: { lines: directReceiptLines(hostedReceiptPriceFields) } }),
     definePartnerTool('stock_receipt_list', 'List supplier deliveries',
         'Find direct and purchase order receipts, including corrected or cancelled records. Use the exact supplier name for text matching. Copy pagination.next_cursor to continue.',
         ['receipts.read'], {
@@ -496,5 +500,27 @@ export function registerStdioPurchaseTools(server: McpServer): string[] {
 }
 
 export function registerOAuthPurchaseTools(server: McpServer, options: PartnerOAuthOptions): void {
-    registerOAuthPartnerTools(server, tools, { ...options, operationScopes: additionalScopes }, unavailable);
+    const fields = merchantFileFields(options.issuer);
+    const order = z.object({ kind: z.literal('purchase_order'), id: idText, ...fields });
+    const expense = z.object({ kind: z.literal('expense'), id: idText, ...fields });
+    const hosted = tools.map(tool => {
+        if (tool.name === 'purchase_order_pdf') {
+            return definePartnerTool(tool.name, 'Open a supplier order PDF in Kash',
+                'Give the merchant a private Kash link valid for up to 10 minutes. Never fetch or forward it. Leaves the order unchanged.',
+                ['purchase_orders.read', 'purchase_costs.read'], { orderID: id }, { data: order }, ({ orderID }) => ({
+                    path: '/purchase-orders/' + orderID + '/pdf', query: { delivery: 'browser' }, errorMessages,
+                    projection: z.object({ data: order.refine(value => value.id === String(orderID)) }),
+                }), read);
+        }
+        if (tool.name === 'purchase_expense_attachment_get') {
+            return definePartnerTool(tool.name, 'Open an expense attachment in Kash',
+                'Give the merchant a private Kash link valid for up to 10 minutes. Never fetch or forward it.',
+                ['expenses.read', 'expense_files.read'], { expenseID: id }, { data: expense }, ({ expenseID }) => ({
+                    path: '/purchase-expenses/' + expenseID + '/attachment', query: { delivery: 'browser' }, errorMessages,
+                    projection: z.object({ data: expense.refine(value => value.id === String(expenseID)) }),
+                }), read);
+        }
+        return tool;
+    });
+    registerOAuthPartnerTools(server, hosted, { ...options, operationScopes: additionalScopes }, unavailable);
 }

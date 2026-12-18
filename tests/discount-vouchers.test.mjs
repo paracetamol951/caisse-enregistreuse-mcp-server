@@ -197,8 +197,13 @@ test('HTTP OAuth enforces coupon and voucher scopes, confirms issuance and forwa
     assert.ok(!JSON.stringify(unsupportedNewCode).includes(legacyCode));
     assert.equal(upstream.length, callsBeforeInvalid);
 
-    const issueArgs = { ...couponInput, idempotency_key: couponKey, shop_id: 99 };
+    const issueArgs = { ...couponInput, idempotency_key: couponKey };
     const voucherArgs = { ...voucherInput, customer_id: 12, idempotency_key: voucherKey };
+    for (const [name, args] of [['coupon_issue', issueArgs], ['personal_voucher_issue', voucherArgs]]) {
+        assert.equal((await call(name, { ...args, shop_id: 99 })).result.isError, true);
+        assert.equal((await call(name, { ...args, unexpected: 'extra' })).result.isError, true);
+        assert.equal(upstream.length, callsBeforeInvalid);
+    }
     for (const [name, args, status, errorCode, message] of [
         ['coupon_issue', issueArgs, 422, 'coupons_disabled', 'Coupon management is disabled for this shop.'],
         ['personal_voucher_issue', voucherArgs, 403, 'personal_vouchers_disabled', 'Personal vouchers are disabled for this shop.'],
@@ -227,7 +232,11 @@ test('HTTP OAuth enforces coupon and voucher scopes, confirms issuance and forwa
     assert.doesNotMatch(conflict.result.content[0].text, /retry/i);
     assert.ok(!JSON.stringify(conflict).includes(code));
 
-    const created = await call('personal_voucher_issue', { ...voucherInput, customer_id: 12, idempotency_key: voucherKey, actor_id: 99 });
+    const beforeActor = upstream.length;
+    const override = await call('personal_voucher_issue', { ...voucherArgs, actor_id: 99 });
+    assert.equal(override.result.isError, true);
+    assert.equal(upstream.length, beforeActor);
+    const created = await call('personal_voucher_issue', voucherArgs);
     assert.deepEqual(created.result.structuredContent.data, voucher);
     assert.deepEqual(upstream.at(-1).body, voucherInput);
     assert.equal(upstream.at(-1).key, voucherKey);

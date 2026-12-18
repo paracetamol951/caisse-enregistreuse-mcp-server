@@ -4,7 +4,7 @@ The MCP server queues CSV or JSON Lines exports and prepares customer and catalo
 
 | Tool | Kash permission | Effect |
 | --- | --- | --- |
-| `export_sales_async` | `reports.read` | Queues a CSV of validated sales. |
+| `export_sales_async` | `reports.read` | Queues a CSV of validated sales. Merchant OAuth requires `confirm: true`. |
 | `export_data_async` | Depends on the type below | Queues a requested CSV or JSON Lines export with `confirm: true`. |
 | `prepare_customer_import` | `customers.read` | Previews customer creation or updates and reports duplicate identifiers. |
 | `confirm_customer_import` | `customers.read` and `customers.write` | Applies approved rows as an active manager or administrator. |
@@ -19,12 +19,15 @@ HTTP uses the OAuth consent for the selected Kash shop. Keep the same consent gr
 
 Request an export of validated sales starting on `from` up to the day before `to` in the shop's local business dates. The maximum range is 366 days. Specify `cashbox_id` to restrict the report to one cashbox.
 
+On merchant OAuth, confirm the shop, business dates and optional cashbox with the merchant before setting `confirm: true`. The connector removes this field before it queues the export. For this tool over managed-key STDIO, omit `confirm`.
+
 ```json
 {
   "name": "export_sales_async",
   "arguments": {
     "from": "2026-11-01",
     "to": "2026-11-08",
+    "confirm": true,
     "idempotencyKey": "ef15a0ff-b47d-48a0-87d0-90fa288dab2d"
   }
 }
@@ -76,7 +79,9 @@ Purchasing exports also require access to the matching feature in the selected s
 }
 ```
 
-In both tracking tools, pass `operationType` equal to the submitted type. Omitting it selects `sales` for exports and `catalog` for imports. With `operationKind: "export"`, the result returns an embedded file up to 4 MiB. For larger files it returns a manifest with `rows`, `size` in bytes, `sha256`, `expiresAt` and `parts`. Repeat the call for each numbered part. Each resource has a distinct URI. Resume at the first missing part, concatenate decoded bytes in order, and check the whole file's SHA-256. Only the first CSV part has a header. A maximum of 32 parts of 4 MiB each applies.
+In both tracking tools, pass `operationType` equal to the submitted type. Omitting it selects `sales` for exports and `catalog` for imports. For customer exports on the hosted merchant connection, the result contains a private `open_url` and `expires_at`. Only the merchant who authorized the connection can download the file in their signed-in Kash browser. Show the link only to that merchant. Never fetch or forward it. The link lasts up to ten minutes. For larger exports, read the part numbers, row counts and sizes from `parts`, then repeat the call with `part` for each file. Request a fresh link for the same operation if needed. Kash checks the file integrity before download.
+
+Other exports and the local managed-key connection return an embedded file up to 4 MiB. For larger files it returns a manifest with `rows`, `size` in bytes, `sha256`, `expiresAt` and `parts`. Repeat the call for each numbered part. Each resource has a distinct URI. Resume at the first missing part, concatenate decoded bytes in order, and check the whole file's SHA-256. Only the first CSV part has a header. A maximum of 32 parts of 4 MiB each applies.
 
 ```json
 {

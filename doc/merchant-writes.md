@@ -37,6 +37,25 @@ Read the saved customer in `data`. Use the latest `customer_get` response for `e
 
 Supply at least one field and satisfy the shop’s mandatory fields. The saved customer needs at least one identifier among `nom`, `prenom`, `email`, `telephone`, `telephone2`, `rcs` and `codeBarre`. Other supported names are `numtva`, `adresseligne1`, `adresseligne2`, `commentaireadresse`, `codepostal`, `ville` and `pays`. Use nonempty strings, including for barcodes, phone numbers and registration numbers. Only `customer_update` accepts `null` to clear a field. Consent settings are outside this update.
 
+### Basic contacts on merchant OAuth
+
+For `client_add` and `client_edit`, check for duplicates and confirm the shop and intended customer. Supply only the requested contact fields. At least one of `name` (family or company name), `surname` (given name), `phone` or `email` is required. Use a fresh `idempotencyKey` for each change and reuse it only for identical retries. Do not enter identity documents or notes in contact fields.
+
+- `client_add` can send the shop’s welcome message. If supplying an email address, confirm the recipient and possible send with the user before setting `confirmWelcomeEmail` to `true`. Omit this flag when no email is given. If the shop requires a billing address or registration number, use the customer form in Kash.
+- `client_edit` requires the existing shop customer’s positive `id`. Set `confirm: true` only after the merchant approves the exact customer and changes. Omitted fields stay unchanged. Edits send no welcome email and reject `confirmWelcomeEmail`. The connector removes `confirm` before submitting the form to Kash.
+
+These restrictions apply to the two contact tools on the hosted connector. The versioned JSON tools above and the local API-key connection have separate schemas.
+
+### Customers on hosted quotes
+
+On merchant OAuth, `order_create` and `order_edit` can attach an existing customer using `idClient` alone. Omit the inline contact and both confirmation fields in that case.
+
+When the merchant explicitly requests a contact change with the quote, check possible matches first. Kash can update a matching contact by phone or email, or create a new one. Use the inline `client` field only after confirming the change. It requires `customers.write` in addition to `sales.write`.
+
+- Provide at least one of `firstname`, `lastname`, `phone` or `email` and set `confirmCustomerChange` to `true` at the top level. Include address fields only when needed.
+- If supplying an email address, also confirm the recipient and the possible welcome email, then set `confirmWelcomeEmail` to `true`. Omit this flag without an email address.
+- Keep the same arguments and idempotency key on retry. For an older request with an uncertain outcome, check both the quote and customer in Kash before proceeding.
+
 ## Quotes and open orders
 
 Call [`calculate_cart`](cart-quotes.md) and review `totals.gross`, currency, variants and quantities. A cart calculation does not reserve stock. Saving a document may reserve stock immediately according to the shop’s settings. Kash checks prices and availability again.

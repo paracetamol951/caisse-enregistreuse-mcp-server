@@ -79,5 +79,7 @@ export const webshopTools = [
                 path: '/delivery-quotes', body, errorMessages: webshopErrors,
                 projection: z.object({ data: quote.refine(row => body.zone_id === undefined || row.zone_id === (body.zone_id || null)) }),
             };
-        }, read),
+        }, { ...read, oauthOmit: ['address'], oauthInput: {
+            zone_id: zone.describe('Delivery zone configured in this shop, or 0 outside all zones.'),
+        } }),
 ];

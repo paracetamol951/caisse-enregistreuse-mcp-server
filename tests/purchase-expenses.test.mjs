@@ -75,15 +75,24 @@ test('Expense OAuth separates settlements and private files and checks condition
     const metadata = { name: 'receipt.pdf', mime: 'application/pdf', size: 23 };
     payload = { data: { ...metadata, file_ref: 'download_1900000000_' + 'b'.repeat(64), expires_at: 1900000000,
         bytes: 'private-test-data', url: 'https://local.invalid/document' } };
+    const legacy = await call('attachment_get', { expenseID: '42' });
+    assert.equal(legacy.isError, true);
+    assert.doesNotMatch(JSON.stringify(legacy), /private-test-data|local.invalid|file_ref|download_/);
+    assert.deepEqual(requests.shift().query, { shop_id: '23', delivery: 'browser' });
+    const link = { kind: 'expense', id: '42', open_url: 'https://local.invalid/oauth/merchant-file?ref=' + 'f'.repeat(160),
+        expires_at: new Date(Date.now() + 300000).toISOString() };
+    payload.data = { ...payload.data, ...link };
     const reference = await call('attachment_get', { expenseID: '42' });
-    assert.equal(reference.structuredContent.data.file_ref, payload.data.file_ref);
-    assert.doesNotMatch(JSON.stringify(reference), /private-test-data|local.invalid/);
-    assert.deepEqual(requests.shift().query, { shop_id: '23', format: 'reference' });
+    assert.deepEqual(reference.structuredContent.data, link);
+    assert.doesNotMatch(JSON.stringify(reference), /private-test-data|receipt.pdf|file_ref|download_/);
+    assert.deepEqual(requests.shift().query, { shop_id: '23', delivery: 'browser' });
     const expense = { id: '42', version, status: 'paid', supplier_name: 'Garage', label: 'Service', category: 'maintenance',
         reference: '', document_date: '2025-03-29', amount: '20.001', currency: 'EUR', due_on: null, paid_on: paid.paidOn,
         payment_method: 'cash', has_attachment: true };
     payload = { data: { ...expense, attachment: metadata } };
-    assert.deepEqual((await call('get', { expenseID: '42' })).structuredContent.data, payload.data);
+    const detail = await call('get', { expenseID: '42' });
+    assert.deepEqual(detail.structuredContent.data, { ...expense, attachment: { mime: metadata.mime, size: metadata.size } });
+    assert.doesNotMatch(JSON.stringify(detail), /receipt.pdf/);
     assert.equal(requests.shift().path, '/api/partner/v1/purchase-expenses/42');
     payload = { data: [expense], pagination: { next_cursor: null }, today: '2025-04-04', totals: [] };
     assert.equal((await call('list', { status: 'paid', supplierName: 'Garage' })).structuredContent.data.length, 1);

@@ -12,6 +12,12 @@ export const receiptPriceFields = {
         'Default false. Only set true after explicit approval to replace the product buying price with unitBuyingPriceHT. Also requires purchase_costs.read and catalog.read.'),
 };
 
+// Hosted receipts must not double as an unversioned edit of the product card.
+export const hostedReceiptPriceFields = {
+    unitBuyingPriceHT: receiptPriceFields.unitBuyingPriceHT,
+    updateProductBuyingPrice: z.literal(false).optional().describe('Leave the product price unchanged. Edit the product separately.'),
+};
+
 export function priceProvidedForUpdate(line: { unitBuyingPriceHT?: string; updateProductBuyingPrice?: boolean }) {
     return !line.updateProductBuyingPrice || line.unitBuyingPriceHT !== undefined;
 }
@@ -24,7 +30,7 @@ export const priceRequired = {
 // Used both before parsing the request (Claude) and on the validated arguments (other OAuth clients).
 export function receiptPriceScopes(line: unknown) {
     if (!line || typeof line !== 'object' || !('unitBuyingPriceHT' in line)) return [];
-    return 'updateProductBuyingPrice' in line && line.updateProductBuyingPrice === true
-        ? ['purchase_costs.write', 'purchase_costs.read', 'catalog.read'] as const
-        : ['purchase_costs.write'] as const;
+    // A hosted receipt cannot edit the product. Never request additional
+    // product or cost read scopes for that unsupported option on a stale client.
+    return ['purchase_costs.write'] as const;
 }

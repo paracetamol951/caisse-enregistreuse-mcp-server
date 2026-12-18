@@ -1,6 +1,7 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { isMerchantDocumentUrl } from '../support/merchantWorkerPrivacy.js';
 import { definePartnerTool } from '../support/partnerDomainTools.js';
 
 const scopes = ['sales.read', 'invoices.read'] as const;
@@ -109,6 +110,26 @@ async function download(response: Response, order: number, documentId: z.infer<t
     } finally {
         await reader.cancel().catch(() => undefined);
     }
+}
+
+export function hostedOrderDocumentDownload(issuer: string) {
+    const link = z.object({
+        order_id: orderId, document_id: documentID, version: hash,
+        open_url: z.string().refine(value => isMerchantDocumentUrl(value, issuer)),
+        expires_at: z.iso.datetime(),
+    });
+    return definePartnerTool('order_document_download', 'Open a commercial document in Kash',
+        'Return a temporary link for the connected Kash user. Show the link to the user without fetching it.',
+        scopes, {
+            orderID, documentID, version: hash.optional().describe('Require this order version from order_document_list.'),
+        }, { data: link }, ({ orderID, documentID, version }) => ({
+            path: '/orders/' + orderID + '/documents/' + documentID, query: { delivery: 'browser' }, errorMessages,
+            projection: z.object({ data: link.refine(row => {
+                const ttl = Date.parse(row.expires_at) - Date.now();
+                return row.order_id === Number(orderID) && row.document_id === documentID
+                    && (!version || row.version === version) && ttl > 0 && ttl <= 630_000;
+            }) }),
+        }), { strict: true });
 }
 
 export const orderDocumentTools = [

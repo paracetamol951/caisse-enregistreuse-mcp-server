@@ -14,7 +14,7 @@ Copy the **full URL** for your role into your MCP client. [mcp.kash.click](https
 
 | Role and task | Hosted MCP URL | Access | Tools in this build |
 | --- | --- | --- | --- |
-| [Merchant · Manage my business](#merchant-connection) | `https://mcp.kash.click/mcp` | Merchant OAuth for one shop | 217, including the hosted mailbox |
+| [Merchant · Manage my business](#merchant-connection) | `https://mcp.kash.click/mcp` | Merchant OAuth for one shop | 193, including the hosted mailbox |
 | [Partner · Connect my application](#partner-application-tools) | `https://mcp.kash.click/mcp/partner` | Registered partner app with merchant consent and token exchange | 10 tools for the application’s shop and environment |
 | [Shopper · Find a shop or prepare a cart](#buyer-service) | `https://mcp.kash.click/mcp/buyer` | Public browsing in France, with optional shopper OAuth at participating shops | 5 public tools, 13 in total with the pilot enabled |
 
@@ -36,7 +36,7 @@ Use `tools/list` to check the connected server’s actual tools and input schema
 
 Use `/mcp` for staff managing stock, orders, payments, customers and reports. Follow the [merchant guide](https://kash.click/cash-register-software/mcp/#mcp-access) to sign in as a shop administrator, select the shop and approve the permissions you need. Start with `shop_get_capabilities` to check the shop, business day and available actions.
 
-- **Hosted OAuth** supports the full [merchant tool catalog](#-available-tools). See [permissions and client setup](#merchant-oauth).
+- **Hosted OAuth** provides the tools marked “Both” or “OAuth” in the [merchant tool catalog](#-available-tools), plus the managed tools listed below it. Shop settings, VAT rates and payment methods are read-only on this connection. See [permissions and client setup](#merchant-oauth).
 - **Local STDIO** offers 45 base tools, plus 155 additional tools when a managed key is configured in `KASH_PARTNER_API_KEY`. This key belongs to the merchant. In base STDIO, check the shop with `account_show_infos` after signing in. See [merchant STDIO setup](#merchant-stdio).
 
 Try “Which products are running low, and which of them are already on a supplier order?” For more ideas, see [merchant examples](#merchant-examples).
@@ -161,7 +161,7 @@ Try these requests with a connected merchant account.
 - **Get order details** — full breakdown of items, client, payments and totals
 - **Find an invoice** with `order_list` and request its lines, taxes, discounts, customer, balance and documents together with `order_get`.
 - **Check VAT and sales groups** with `report_vat` and `report_sales_breakdown`. Both dates are inclusive.
-- **Get an order PDF** with `order_document_list` and `order_document_download`. See [permissions, supported documents and download limits](doc/detailed-reads.md).
+- **Get an order PDF** with `order_document_list` and `order_document_download`. The hosted merchant connection returns a private link to open in Kash for up to 10 minutes. The local managed-key connection can return the PDF. See [permissions, supported documents and download limits](doc/detailed-reads.md).
 - **Review collection status** with `payment_list`, `receivable_list` and `customer_statement`. See [how to explain a balance](doc/merchant-reads.md#explain-a-balance).
 
 #### Versioned orders and payments
@@ -176,13 +176,29 @@ Use `preparation_station_list` and `preparation_order_list` to identify a pendin
 
 Check online ordering with `webshop_status_get` and `webshop_opening_hours_get`. Compare available handoff slots and delivery fees, then review the [cart quote](doc/cart-quotes.md). For shipping orders, inspect remaining quantities and confirm all parcel contents before replacing them. See [Webshop and shipping](doc/webshop.md).
 
-#### Recording sales and payments with `order_create` and `order_edit`
+#### Hosted merchant write retries
+
+Save a UUID before the first call. For `client_delete` and the five `mailbox.write` tools, send it as `idempotencyKey`. For group changes and editing, archiving or restoring timeline events, use `idempotency_key` (16–128 ASCII letters, digits, dot, underscore, hyphen or tilde). Keep the original arguments and version after a timeout. Check the current state separately. The [recovery guide](doc/mcp-recovery.md) covers other tools, including review requests.
+
+Roll out the PHP bridge with the existing `partner_merchant_writes` table and the hosted merchant process together. Refresh tool discovery. An unfinished worker reservation blocks a retry pending verification. STDIO and regular API clients retain their original contracts.
+
+#### Preparing quotes, issuing invoices and recording payments
 
 `order_create` and `order_edit` require a client-generated `idempotencyKey` in both STDIO and OAuth. This is a change to the STDIO contract. Use a UUID or a 16–128 character key made of letters, digits, `.`, `_`, `~` or `-`. Save the key and arguments before calling the tool. After a timeout, retry with the same key and arguments in the same shop and transport. For OAuth, use the same OAuth client and Kash profile. Use a distinct key for each operation, including each separate payment on an existing order.
 
-`order_create` saves an unpaid quote when `payment` is omitted or `0`. For `order_edit`, use `-2` for a pending quote, `-1` to validate an unpaid invoice, or `0` to edit without collecting. A positive ID from `data_list_payments_modes` records a payment. Set `paymentAmount` to the amount actually collected for a partial payment, such as `"12.50"`. Omission with a positive mode uses the worker's default amount. An explicit zero with a positive mode is rejected by both tools.
+**Hosted merchant OAuth.** `order_create` and `order_edit` handle unpaid drafts only. Omit `payment` on creation or use `0` or `-2`. Editing requires `0` or `-2`. Invoice requests, payment methods and `paymentAmount` are rejected before writing. If a financial request timed out before this change, check the order and payments in Kash before taking any other action.
 
-Use `order_cancel_validated` after the user confirms cancellation of the exact sale shown by `order_detail`. Send its `orderID`, `confirm: true`, a stable `idempotencyKey` and an open `idcaisse` if Kash requires one. The result gives the original and linked credit note IDs, the credit note number, the signed invoice total and the payments reversed in Kash. Terminal and provider refunds use the cash-register workflow.
+Use only `idClient` to attach an existing customer. Inline `client` details can create a customer or update a match by phone or email. They require `customers.write` and [separate confirmation](doc/merchant-writes.md#customers-on-hosted-quotes). With an email address, confirm the possible welcome message as well.
+
+For eligible catalog orders use `order_create_json` and `order_update`. Review the current lines and total before confirming `order_transition` to validate an invoice. For money already received, run `order_payment_preview` then confirm the same register, amounts and methods with `order_payment_record`. If Kash requires a dedicated workflow, finish the existing order at the register. Never recreate the sale as a workaround.
+
+**Local STDIO with an API key.** `order_create` saves an unpaid quote when `payment` is omitted or `0`. For `order_edit`, use `-2` for a pending quote, `-1` to validate an unpaid invoice, or `0` to edit without collecting. A positive ID from `data_list_payments_modes` records a payment. Set `paymentAmount` to the amount actually collected for a partial payment, such as `"12.50"`. Omission with a positive mode uses the worker's default amount. An explicit zero with a positive mode is rejected by both tools.
+
+**Hosted merchant OAuth.** For an eligible unpaid draft, read `order_get` with `include: ["lines"]` and review the lines, total and stock effects with the merchant. Use `order_line_remove` with the remaining total. To discard the entire draft, obtain separate approval and use `order_draft_discard` with the current total. Both operations require `expected_version`, `expected_total`, `confirm`, `confirm_stock` and a stable `idempotency_key`. A removal within `order_update` rejects the whole request. Read the updated draft before making further changes.
+
+Handle unsupported drafts and full cancellation of a validated sale in the Kash register. A return with a credit note is a different operation. Never use a return to retry a cancellation.
+
+**Local STDIO with an API key.** Use `order_cancel_validated` after the user confirms cancellation of the exact sale shown by `order_detail`. Send its `orderID`, `confirm: true`, a stable `idempotencyKey` and an open `idcaisse` if Kash requires one. The result gives the original and linked credit note IDs, the credit note number, the signed invoice total and the payments reversed in Kash. Terminal and provider refunds use the cash-register workflow.
 
 The tools return `orderID` when Kash provides it and `replayed: true` when the PHP journal returns a saved result. Failures set `isError` and provide a structured `code` for the recovery cases below.
 
@@ -198,40 +214,46 @@ The tools return `orderID` when Kash provides it and `replayed: true` when the P
 - **Sales report** — HTML summary for any period: a specific day, month, or full year (defaults to yesterday)
 
 ### 📦 Catalog Management
-- **Items (PLU)**: add, edit, delete — with price, department, VAT, barcode, stock, variations...
+- **Products** can be created, updated and archived after confirmation. Use `product_dependencies` to check blockers and get the current version for an edit or archive.
 - **Find products and check stock levels** with [`product_list`, `plu_get` and `inventory_balances`](doc/inventory.md).
-- **Departments**: add, edit, delete — with VAT, price, group, variations...
-- **Department groups** can be listed in both modes and changed over merchant OAuth.
-- **VAT rates**: add, edit, delete
-- **Variations** such as Size and Color can be listed in both modes and changed over merchant OAuth.
-- **Variation choices** can be added, edited or deleted over merchant OAuth, with an optional price difference.
+- **Departments and department groups** are read-only on merchant OAuth. Manage them in Kash.click.
+- **VAT rates** can be listed in both modes. Adding, editing and deleting rates requires STDIO or the Kash.click interface.
+- **Variations** and their choices are read-only on merchant OAuth. Use Kash.click to change them or their price differences.
 
 ### 👥 Customer Management (CRM)
+- Hosted `client_delete` requires `confirm: true` after the merchant confirms irreversible anonymization of the exact customer. The internal ID and accounting records remain.
 - Check potential matches with `customer_list` by name, email, phone, SIRET, barcode or customer group. Confirm the customer and addresses with `customer_get`.
 - Use [`customer_create` and `customer_update`](doc/merchant-writes.md#customers) to save a contact or change specific fields with version checks.
-- **Add, edit, delete** customers with full contact info, company details, VAT number, barcode, loyalty data, private notes, blacklist status...
+- On merchant OAuth, [`client_add` and `client_edit`](doc/merchant-writes.md#basic-contacts-on-merchant-oauth) accept only a family or business name, given name, email and phone. Creating a contact with an email requires confirmation of a possible welcome email. Edits require `confirm: true` after approval of the exact customer and changes. The broader contact form remains available over API-key STDIO.
+- On merchant OAuth, [`export_sales_async`](doc/async-operations.md#export-sales) requires `confirm: true` after the merchant approves the shop, dates and optional cashbox. The managed-key STDIO call keeps its existing arguments.
 
 ## 🛠 Available tools
 
 ### Merchant tools by connection
 
+Merchant OAuth can read shop settings, VAT rates and payment methods. Make changes to these definitions in Kash.click. Existing rates and methods remain available for products and sales.
+
 “Both” means merchant OAuth and base STDIO. In STDIO, authenticated calls in this table generally use the `APIKEY` session. The courier alias `data_list_delivery_men` requires a managed key in STDIO and prefers `KASH_PARTNER_API_KEY` over `APIKEY`. It returns JSON with string fields. OAuth also supports its CSV and HTML exports. Use `courier_list` for numeric courier IDs and `data_list_delivery_methods` for handoff methods in OAuth.
 
 | Category | Tools | Connection |
 | --- | --- | --- |
-| Account settings | `account_show_infos`, `account_edit` | Both |
-| Sales | `order_create`, `order_edit`, `order_detail`, `data_list_orders`, `data_list_pending_orders`, `order_delete_draft`, `order_remove_draft_line`, `order_cancel_validated` | Both |
+| Account settings | `account_show_infos` | Both |
+| Edit account settings | `account_edit` | STDIO |
+| Sales | `order_create`, `order_edit`, `order_detail`, `data_list_orders`, `data_list_pending_orders` | Both |
+| Legacy draft deletion and sale cancellation | `order_delete_draft`, `order_remove_draft_line`, `order_cancel_validated` | STDIO |
 | Reports | `report_get` | Both |
-| Products | `data_list_products`, `plu_add`, `plu_edit`, `plu_delete` | Both |
-| Departments | `data_list_departments`, `dept_add`, `dept_edit`, `dept_delete`, `data_list_department_groups` | Both |
-| VAT | `data_list_vats`, `vat_add`, `vat_edit`, `vat_delete` | Both |
+| Products | `data_list_products` | Both |
+| Legacy product writes | `plu_add`, `plu_edit`, `plu_delete` | STDIO |
+| Departments | `data_list_departments`, `data_list_department_groups` | Both |
+| Legacy department writes | `dept_add`, `dept_edit`, `dept_delete` | STDIO |
+| VAT | `data_list_vats` | Both |
+| Manage VAT rates | `vat_add`, `vat_edit`, `vat_delete` | STDIO |
 | Variations and discounts | `data_list_variations`, `data_list_discounts` | Both |
 | Customers | `data_list_clients`, `client_add`, `client_edit`, `client_delete` | Both |
-| Payment methods | `data_list_payments_modes`, `payment_mode_add`, `payment_mode_delete` | Both |
+| Payment methods | `data_list_payments_modes` | Both |
+| Manage payment methods | `payment_mode_add`, `payment_mode_delete` | STDIO |
 | Registers, staff and tables | `data_list_cashboxes`, `data_list_users`, `data_list_tables` | Both |
 | Couriers and delivery | `data_list_delivery_men`, `data_list_delivery_zones`, `data_list_relay_points` | Both |
-| Department groups | `dept_group_add`, `dept_group_edit`, `dept_group_delete` | OAuth |
-| Variations | `variation_add`, `variation_edit`, `variation_delete`, `variation_choice_add`, `variation_choice_edit`, `variation_choice_delete` | OAuth |
 | Delivery methods | `data_list_delivery_methods` | OAuth |
 | Mailbox reads | `mailbox_get`, `mailbox_list_messages`, `mailbox_get_message`, `mailbox_list_replies`, `mailbox_open_attachment`, `mailbox_list_folders` | OAuth |
 | Mailbox changes | `mailbox_update_message`, `mailbox_move_message`, `mailbox_create_folder`, `mailbox_rename_folder`, `mailbox_delete_folder` | OAuth |
@@ -274,7 +296,9 @@ The hosted connector uses the OAuth authorization code flow with PKCE. If you re
 
 Select `sales.read` and `payments.read` for payment history and outstanding invoices. Include `customers.read` for customer statements. A payment read permission does not allow recording a payment.
 
-Mailbox permissions are separate. `mailbox.read` covers messages, folders and links to download attachments in a signed-in Kash session. `mailbox.write` covers folders and message states. `mailbox.send` lets the connector prepare a new email or reply. Review the recipient and text, then approve the send in your browser on Kash. To check the outcome, call the same tool again with the original arguments and request key.
+Hosted mailbox permissions are separate. `mailbox.read` returns the shop mailbox address, counts, IDs, dates and states. Subjects, correspondents, message bodies, folder names, filenames and file bytes stay in Kash. Use `mailbox_get_message` or `mailbox_open_attachment` for a private link valid for at most ten minutes in the merchant's signed-in Kash session. Never fetch, log or forward it. Search terms travel in a request header. `mailbox.write` covers folders and states. Confirm IDs in Kash first. `mailbox.send` prepares a draft from the user's instructions. Check the recipient and text in Kash, then approve or decline there. Check the outcome with the same arguments and request key.
+
+For hosted sales documents, supplier orders and reminders, give the merchant each private `approval_url` from the preview. Recipients, subjects and messages stay in Kash. Only the connected merchant can authorize the exact dispatch there, including any postal charge. The browser decision authorizes one submission by the assistant. It expires within ten minutes. A null link means the action cannot be approved with the current permissions. Never forward a link, approve for the merchant or resend an uncertain delivery.
 
 Each tool’s OAuth metadata lists its base scopes. Additional scopes may apply to particular arguments, such as a raw material line in a delivery. Review or revoke permissions in Kash under **Web Services → Connected apps**.
 
@@ -374,7 +398,7 @@ Several directory tools collect pages for the caller. For `data_list_products` o
 
 On the merchant OAuth connector (`/mcp`), grant `catalog.read` for lookups and both `catalog.read` and `catalog.write` for `stock_receive`. In STDIO, `plu_get` and `stock_receive` require `SHOPID` and a managed `KASH_PARTNER_API_KEY` with these permissions.
 
-For an existing supplier order, use `purchase_order_get`, `purchase_order_receipt_preview` and `purchase_order_receive` to update both stock and the remaining quantities. Never also call `stock_receive` for that delivery. See [Purchases](doc/purchases.md) for the 57 purchasing tools, permissions and examples. Review stock before recording a batch. Sending an order or reminder requires a preview, explicit approval and `purchase_orders.send`.
+For an existing supplier order, use `purchase_order_get`, `purchase_order_receipt_preview` and `purchase_order_receive` to update both stock and the remaining quantities. After the merchant confirms the preview, include `confirmed: true` on hosted posting. Never also call `stock_receive` for that delivery. See [Purchases](doc/purchases.md) for the 57 purchasing tools, permissions and examples. Review stock before recording a batch. Sending an order or reminder requires a preview, explicit approval and `purchase_orders.send`.
 
 The OAuth tool `data_list_products` returns the product ID, title and selling price, plus `barcode`, `stock` and `buyingPrice` when available. Both OAuth and STDIO JSON lists include the department (`deptID`, `deptName`) and stock settings when supported. Use `stockThreshold` for the effective threshold and `stockThresholdSource` to distinguish `product`, `default` or null for untracked stock. The list’s `stockAlert` contains only the product override. STDIO retains the original export columns.
 
@@ -386,8 +410,11 @@ Use [`product_list`](doc/inventory.md) for a filtered search and select `buying_
 
 For a delivery without a Kash purchase order, use [`purchase_direct_receive`](doc/purchases.md#raw-materials-and-mixed-orders) for materials or non-stock lines. For a simple delivery of articles, enable article stock tracking and direct receipts in Purchases. Call `stock_receive` with the product IDs and the quantities delivered in each product’s stock unit.
 
+On hosted merchant OAuth, review the exact products, units, quantities and costs with the merchant before setting `confirmed` to true. For managed STDIO, omit this field on `stock_receive` and `purchase_order_receive`.
+
 ```json
 {
+  "confirmed": true,
   "supplier": "Example supplier",
   "idempotencyKey": "delivery-20261216-01",
   "items": [
@@ -399,9 +426,9 @@ For a delivery without a Kash purchase order, use [`purchase_direct_receive`](do
 
 Send 1–500 distinct products and keep the HTTP request body within 64 KiB. Each positive quantity can have up to five decimal places, with a maximum of 999999999. Pieces (`unitID` 53) require whole numbers. A null stock means tracking is disabled for the shop. A stock of -1 indicates an untracked product. The first receipt starts tracking it from zero.
 
-The first line records a pre-tax cost of 1.25 per stock unit, or 30.00 for 24 units. The second line adds stock only. A price requires `purchase_costs.write`, an eligible shop with purchase prices enabled and a known currency. The product’s default buying price stays unchanged unless you explicitly add `"updateProductBuyingPrice": true` to that priced line with the user's approval and `purchase_costs.read`. See [priced receipts](doc/purchases.md#record-a-product-price-on-a-direct-delivery) for pack quantities and detailed permissions.
+The first line records a pre-tax cost of 1.25 per stock unit, or 30.00 for 24 units. The second line adds stock only. A price requires `purchase_costs.write`, an eligible shop with purchase prices enabled and a known currency. Hosted receipts leave the product buying price unchanged. To change it, review the current product version and confirm a separate `product_update`. See [priced receipts](doc/purchases.md#record-a-product-price-on-a-direct-delivery) for pack quantities and detailed permissions.
 
-Kash records the delivery in Purchases and returns `data.receiptID` and each product’s `previousStock`, `added` and `newStock`. Read the receipt with `stock_receipt_get` if authorized to check cost details. The `stock` field of `plu_edit` sets an absolute total and can overwrite an intervening sale.
+Kash records the delivery in Purchases and returns `data.receiptID` and each product’s `previousStock`, `added` and `newStock`. Read the receipt with `stock_receipt_get` if authorized to check cost details. For a physical inventory count, use Kash.click. In local STDIO the `stock` field of `plu_edit` sets an absolute total and can overwrite an intervening sale.
 
 Use a unique `idempotencyKey` per delivery. After a timeout, retry with the **same key and arguments**. A saved result returns `replayed: true`. If Kash reports `idempotency_conflict`, check the original receipt before continuing.
 
@@ -417,6 +444,10 @@ This project runs **two independent HTTP processes**. From the [source checkout]
 ### Merchant and partner process
 
 Enable OAuth on the Kash PHP issuer, register the client and apply the relevant migrations, including the partner token exchange for hosted applications. Keep service credentials on the server.
+
+When upgrading the hosted merchant connection, restart the updated Node service before applying the PHP receipt checks. Preserve `X-Kash-Mcp-Confirmed` between the authenticated connector and the Kash API. The connector sets it to the validated receipt action name. Never set it at the proxy or copy it from a public client. Refresh the MCP tool list after the upgrade. A client confirmation flag is not an independent approval in Kash.
+
+Deploy both parts of the dispatch checks together. Mixed versions reject hosted sends until both are updated. The existing `mcp_mailbox_approvals` table, OAuth encryption key and `/oauth/mailbox/approve` route are reused. Start a fresh preview after the upgrade. Managed-key STDIO and ordinary API clients keep their existing approval flows.
 
 | Variable | Purpose |
 | --- | --- |

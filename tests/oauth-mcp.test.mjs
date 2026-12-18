@@ -5,8 +5,15 @@ import express from 'express';
 import { Client as ModernClient, StreamableHTTPClientTransport as ModernHttpTransport } from '@modelcontextprotocol/client';
 import { mountKashOAuthMcp } from '../src/support/kashOAuthMcp.ts';
 import { workerOutput } from '../src/support/workerOutputs.ts';
-import { calls as detailedCalls, dates as reportDates, pdfBytes, pdfHeaders } from './detailed-reads-fixtures.mjs';
-import { merchantCases } from './merchant-writes-fixtures.mjs';
+import { calls as detailedCalls, dates as reportDates, version as documentVersion } from './detailed-reads-fixtures.mjs';
+import { merchantCases as sharedCases } from './merchant-writes-fixtures.mjs';
+
+// Preserve the mixed edit fixture for STDIO. OAuth uses a dedicated removal.
+const merchantCases = sharedCases.map(entry => {
+    if (entry.name !== 'order_update') return entry;
+    const operations = entry.args.operations.filter(op => op.op !== 'remove');
+    return { ...entry, args: { ...entry.args, operations }, body: { ...entry.body, operations } };
+});
 
 function assertPortablePatterns(schema, path) {
     if (!schema || typeof schema !== 'object') return;
@@ -74,9 +81,14 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
     const purchaseCalls = [];
     const merchantReads = [];
     const merchantWrites = [];
+    const dispatchCalls = [];
+    let dispatchReply;
     const inventoryReads = [];
     const reportReads = [];
     const detailed = detailedCalls('31');
+    const documentUrl = issuer + '/oauth/order-document?ref=' + 'b'.repeat(160);
+    const openDocument = { data: { order_id: 100, document_id: 'quote', version: documentVersion,
+        open_url: documentUrl, expires_at: new Date(Date.now() + 540000).toISOString() } };
     const readScopes = {
         shop_get_capabilities: [], customer_list: ['customers.read'], customer_get: ['customers.read'],
         order_list: ['sales.read'], order_get: ['sales.read'], payment_list: ['sales.read', 'payments.read'],
@@ -126,28 +138,30 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
     const mailboxKey = 'd'.repeat(32);
     const approvalUrl = issuer + '/oauth/mailbox/approve?request=' + mailboxRequestId;
     const downloadUrl = issuer + '/oauth/mailbox/attachment?ref=' + 'e'.repeat(1024);
+    const messageUrl = issuer + '/oauth/mailbox/message?ref=' + 'a'.repeat(160);
+    const expiresAt = new Date(Date.now() + 300000).toISOString();
     const inboxMessage = { id: 12, box: 'inbox', subject: 'Example', read: false };
     const mailboxCounts = { total: 1, unread: 1 };
     const listPage = { total: 1, page: 1, per_page: 25, pages: 1, has_more: false };
-    const pendingApproval = { approval_required: true, status: 'pending', request_id: mailboxRequestId, expires_at: 1900000000, approval_url: approvalUrl };
+    const pendingApproval = { approval_required: true, status: 'pending', request_id: mailboxRequestId, expires_at: Math.floor(Date.now() / 1000) + 400, approval_url: approvalUrl };
     const mailboxCases = [
         ['mailbox_get', 'mailbox.read', 'GET', 'getMailbox', {}, {},
             { mailbox: { address: null, sender_address: null, sending_enabled: false, provisioned: false,
                 all: mailboxCounts, inbox: mailboxCounts, sent: { total: 0, statuses: [] } } }],
         ['mailbox_list_messages', 'mailbox.read', 'GET', 'getMailboxMessages',
             { page: 1, read: false, search: 'Example', from: '2026-01-10' },
-            { box: 'inbox', page: '1', read: '0', search: 'Example', from: '2026-01-10' },
+            { box: 'inbox', page: '1', read: '0', search_header: '1', from: '2026-01-10' },
             { box: 'inbox', messages: [inboxMessage], ...listPage }],
         ['mailbox_get_message', 'mailbox.read', 'GET', 'getMailboxMessage', { id: 12, box: 'inbox' }, { id: '12', box: 'inbox' },
             { message: { ...inboxMessage, text_body: 'Hello', text_truncated: false, html_body: '<img src="example">',
-                has_html_body: true, attachment_count: 1,
+                has_html_body: true, attachment_count: 1, open_url: messageUrl, expires_at: expiresAt,
                 attachments: [{ id: 7, name: 'receipt.pdf', available: true, content_type: 'application/pdf',
                     download_url: '/legacy?key=secret', content_base64: 'binary' }], postmark_message_id: 'private' } }],
         ['mailbox_list_replies', 'mailbox.read', 'GET', 'getMailboxReplies', { message_id: 12, status: 'sent' },
             { message_id: '12', status: 'sent' }, { box: 'sent', messages: [{ id: 13, box: 'sent', status: 'sent' }], ...listPage }],
         ['mailbox_open_attachment', 'mailbox.read', 'GET', 'downloadMailboxAttachment', { id: 7, box: 'inbox' },
             { id: '7', box: 'inbox' },
-            { attachment: { id: 7, box: 'inbox', name: 'receipt.pdf', available: true, open_url: downloadUrl, content_base64: 'binary' } }],
+            { attachment: { id: 7, box: 'inbox', name: 'receipt.pdf', available: true, open_url: downloadUrl, expires_at: expiresAt, content_base64: 'binary' } }],
         ['mailbox_list_folders', 'mailbox.read', 'GET', 'getMailboxFolders', {}, {},
             { folders: [{ id: 5, name: 'Example', ...mailboxCounts }], all: mailboxCounts, inbox: mailboxCounts }],
         ['mailbox_update_message', 'mailbox.write', 'POST', 'editMailboxMessage',
@@ -158,7 +172,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             { name: 'Example' }, { name: 'Example' }, { folder_id: 5 }],
         ['mailbox_rename_folder', 'mailbox.write', 'POST', 'editMailboxFolder',
             { folder_id: 5, name: 'Renamed' }, { folder_id: '5', name: 'Renamed' }, { folder_id: 5 }],
-        ['mailbox_delete_folder', 'mailbox.write', 'POST', 'delMailboxFolder', { folder_id: 5 }, { folder_id: '5' }, { folder_id: 5 }],
+        ['mailbox_delete_folder', 'mailbox.write', 'POST', 'delMailboxFolder', { folder_id: 5, confirm: true }, { folder_id: '5', confirm: '1' }, { folder_id: 5 }],
         ['mailbox_request_send', 'mailbox.send', 'POST', 'sendMailboxMessage',
             { to: 'client@example.test', subject: 'Order', body: 'Hello\nWorld', request_key: mailboxKey },
             { to: 'client@example.test', subject: 'Order', body: 'Hello\nWorld', request_key: mailboxKey }, pendingApproval],
@@ -200,6 +214,12 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
                 exp: Math.floor(Date.now() / 1000) + (authMode === 'expired' ? -10 : 60), token_ref: reference,
             });
         }
+        if (dispatchReply && /\/(dispatch(-preview)?|purchase-reminders\/(preview|send))$/.test(target.pathname)) {
+            assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+            assert.equal(options.redirect, 'error');
+            dispatchCalls.push({ path: target.pathname, body: JSON.parse(options.body), key: options.headers['Idempotency-Key'] });
+            return Response.json(dispatchReply, { status: dispatchReply.error ? 403 : 200 });
+        }
         const write = merchantCases.find(({ path, method }) => target.pathname === '/api/partner/v1' + path && options.method === method);
         if (write) {
             assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
@@ -216,7 +236,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             assert.equal(options.method, 'GET');
             reportReads.push([detail[2], Object.fromEntries(target.searchParams)]);
             return detail[0] === 'order_document_download'
-                ? new Response(pdfBytes, { headers: pdfHeaders }) : Response.json(detail[4]);
+                ? Response.json(openDocument) : Response.json(detail[4]);
         }
         if (target.pathname === '/api/partner/v1/inventory/balances'
             || (target.pathname === '/api/partner/v1/products' && target.searchParams.has('fields'))) {
@@ -257,7 +277,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             case '/api/partner/v1/timeline/events':
                 return Response.json({ id: 8, replayed: false, internal: serviceToken }, { status: 201 });
             case '/api/partner/v1/timeline/events/8':
-                return Response.json({ id: 8 });
+                return Response.json({ id: 8 }, { headers: { 'Idempotency-Replayed': 'true' } });
             default:
                 throw new Error('Unexpected timeline path');
             }
@@ -266,6 +286,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             assert.equal(options.redirect, 'error');
             assert.equal(options.headers.Authorization, 'Bearer ' + serviceToken);
             assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+            assert.equal(options.headers['X-Kash-Mcp-Confirmed'], 'purchase_order_receive');
             purchaseCalls.push({
                 method: options.method, query: Object.fromEntries(target.searchParams),
                 body: JSON.parse(options.body), key: options.headers['Idempotency-Key'],
@@ -283,6 +304,8 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         if (['/api/partner/v1/product-lookup', '/api/partner/v1/stock-receipts'].includes(target.pathname)) {
             assert.equal(options.redirect, 'error');
             assert.equal(options.headers['X-Kash-Mcp-Token-Ref'], shopReference);
+            assert.equal(options.headers['X-Kash-Mcp-Confirmed'], options.body === undefined ? undefined
+                : JSON.parse(options.body).lines ? 'purchase_direct_receive' : 'stock_receive');
             stockCalls.push({
                 path: target.pathname, method: options.method, query: Object.fromEntries(target.searchParams),
                 body: options.body === undefined ? undefined : JSON.parse(options.body), key: options.headers['Idempotency-Key'],
@@ -302,6 +325,10 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             assert.equal(searchParams.get('shop_id'), ref === shopReference ? '31' : '32');
             workerCalls.push({ path: target.pathname, method: 'GET', ref, idempotencyKey: undefined,
                 values: Object.fromEntries(searchParams) });
+            if (target.pathname === '/api/partner/v1/shop-settings') return Response.json({ shopName: 'Demo' });
+            if (target.pathname === '/api/partner/v1/payment-methods' || target.pathname === '/api/partner/v1/vat-rates') {
+                return Response.json({ data: [{ id: 12 }], pagination: { next_cursor: null } });
+            }
             if (target.pathname === '/api/partner/v1/customers') {
                 return Response.json({ data: [{ id: Number(searchParams.get('shop_id')) }], pagination: { next_cursor: null } }, { status: workerStatus });
             }
@@ -318,6 +345,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             }
             const worker = Object.keys(v1MailboxPaths).find(key => '/api/partner/v1' + v1MailboxPaths[key] === target.pathname);
             assert.ok(worker, 'registered V1 read');
+            if (worker === 'getMailboxMessages') assert.equal(options.headers['X-Kash-Mailbox-Search'], 'Example');
             return Response.json(mailboxResponses.get(worker), { status: workerStatus });
         }
         if (target.pathname.startsWith('/workers/')) {
@@ -343,23 +371,10 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             if (target.pathname === '/workers/webapp.php' || target.pathname === '/workers/editOrder.php') {
                 return saleReply ? saleReply() : Response.json({ result: 'ok', orderID: 456 }, { status: workerStatus });
             }
-            if (target.pathname === '/workers/orderDraft.php') {
-                if (saleReply) return saleReply();
-                const articleID = parameters.get('articleID');
-                return Response.json({ success: true, result: 'ok', orderID: 456, ...(articleID ? { articleID: Number(articleID) } : {}) });
-            }
-            if (target.pathname === '/workers/cancelSale.php') {
-                if (saleReply) return saleReply();
-                return Response.json({
-                    success: true, result: 'ok', status: 'cancelled', orderID: 456, reversalOrderID: 457,
-                    reversalInvoiceNumber: 52, idcaisse: 17, currency: 'EUR', reversalTotal: '-10.00',
-                    reversedPaymentTotal: '6.00', paymentOutcome: 'counter_payments_recorded', externalRefundInitiated: false,
-                });
-            }
             const mailboxReply = mailboxResponses.get(target.pathname.slice('/workers/'.length, -'.php'.length));
-            if (mailboxReply) return Response.json({ success: true, ...mailboxReply }, { status: workerStatus });
-            if (target.pathname === '/workers/addPaymentMethod.php') return Response.json({ success: true, result: 'OK', ID: '12' });
-            if (target.pathname === '/workers/editShop.php') return Response.json({ success: true, result: 'OK' });
+            if (mailboxReply) return Response.json({ success: true, ...mailboxReply }, {
+                status: workerStatus, headers: target.pathname.endsWith('/editMailboxFolder.php') ? { 'Idempotency-Replayed': 'true' } : {},
+            });
             return Response.json({ shop: parameters.get('shopID') }, { status: workerStatus });
         }
         products++;
@@ -485,7 +500,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             assert.deepEqual(tools.find(tool => tool.name === name)?.securitySchemes, [{ type: 'oauth2', scopes }], name);
         }
         assert.ok(tools.some(tool => tool.name === 'export_data_async'));
-        const expectedToolCount = 111 + Object.keys(extensions).length + 1 + merchantCases.length + Object.keys(timelineScopes).length + materialAndExpenseTools.length
+        const expectedToolCount = 87 + Object.keys(extensions).length + 1 + merchantCases.length + Object.keys(timelineScopes).length + materialAndExpenseTools.length
             + Object.keys(productionAndDispatchScopes).length + Object.keys(readScopes).length + Object.keys(agendaScopes).length;
         assert.equal(tools.length, expectedToolCount);
         for (const { name, scopes, key } of merchantCases) {
@@ -528,11 +543,12 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         }
         assert.equal(new Set(tools.map(tool => tool.name)).size, tools.length);
         for (const [name, scope] of Object.entries({
-            data_list_products: 'catalog.read', plu_get: 'catalog.read', data_list_departments: 'catalog.read', variation_choice_add: 'catalog.write',
+            data_list_products: 'catalog.read', plu_get: 'catalog.read', data_list_departments: 'catalog.read', data_list_variations: 'catalog.read',
             product_list: 'catalog.read', inventory_balances: 'catalog.read',
             data_list_clients: 'customers.read', client_add: 'customers.write', order_detail: 'sales.read',
             order_create: 'sales.write', report_get: 'reports.read', account_show_infos: 'settings.read',
-            account_edit: 'settings.write', data_list_delivery_men: 'settings.read', data_list_delivery_methods: 'settings.read',
+            data_list_vats: 'catalog.read', data_list_payments_modes: 'settings.read',
+            data_list_delivery_men: 'settings.read', data_list_delivery_methods: 'settings.read',
         })) {
             assert.deepEqual(toolByName[name]._meta.securitySchemes, [{ type: 'oauth2', scopes: [scope] }]);
             assert.equal(toolByName[name].annotations.readOnlyHint, scope.endsWith('.read'));
@@ -542,11 +558,12 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             assert.equal(toolByName[name], undefined);
         }
         assert.equal(tools.some(tool => /otp|\blogin\b/i.test(tool.name)), false);
-        assert.equal(toolByName.account_edit.inputSchema.properties.yavinSecret, undefined);
         assert.equal(toolByName.order_create.inputSchema.properties.idUser, undefined);
         for (const name of ['order_create', 'order_edit']) {
+            assert.equal(toolByName[name].inputSchema.properties.paymentAmount, undefined);
+            assert.match(toolByName[name].description, /unpaid|non payé/i);
             const fields = toolByName[name].outputSchema.properties;
-            assert.ok(fields.quote && fields.invoice && fields.receiptLink);
+            assert.ok(fields.document_url && !fields.quote && !fields.invoice && !fields.receiptLink);
             assert.equal(fields.paymentLink, undefined);
             assert.equal(fields.stripePaymentLink, undefined);
         }
@@ -554,7 +571,6 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.equal(toolByName.stock_receive.annotations.readOnlyHint, false);
         assert.equal(toolByName.stock_receive.annotations.destructiveHint, true);
         assert.equal(toolByName.purchase_order_receive.annotations.destructiveHint, true);
-        assert.doesNotMatch(toolByName.account_edit.description, /PayPal|PrestaShop|Yavin|Viva/i);
         assert.deepEqual(toolByName.purchase_capabilities.securitySchemes, [{ type: 'oauth2', scopes: [] }]);
         for (const [name, scopes] of Object.entries(productionAndDispatchScopes)) {
             assert.deepEqual(toolByName[name].securitySchemes, [{ type: 'oauth2', scopes }], name);
@@ -581,7 +597,12 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             assert.ok(toolByName[name].inputSchema.required.includes('idempotencyKey'));
             assert.equal(toolByName[name].annotations.idempotentHint, true);
         }
-        for (const name of ['order_create', 'order_edit', 'client_delete', 'plu_edit', 'account_edit']) {
+        for (const name of ['stock_receive', 'purchase_order_receive', 'purchase_direct_receive', 'stock_receipt_correct', 'stock_receipt_cancel']) {
+            assert.ok(toolByName[name].inputSchema.required.includes('confirmed'), name);
+            assert.ok(toolByName[name].inputSchema.required.includes('idempotencyKey'), name);
+            assert.equal(toolByName[name].annotations.destructiveHint, true, name);
+        }
+        for (const name of ['order_create', 'order_edit', 'client_delete', 'product_archive']) {
             assert.equal(toolByName[name].annotations.destructiveHint, true);
         }
         const missing = await call();
@@ -612,9 +633,9 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         const legacyGrant = await toolsCall('data_list_departments', {}, token);
         assert.match((await legacyGrant.json()).result._meta['mcp/www_authenticate'][0], /error="invalid_token"/);
         assert.equal(workerCalls.length, 0);
-        const rejected = await toolsCall('plu_add', { title: 'Coffee', idempotencyKey: 'test-create-key-189' }, token);
+        const rejected = await toolsCall('stock_receive', { confirmed: true, items: [{ productID: 2, quantity: 1 }], idempotencyKey: 'test-create-key-189' }, otherToken);
         assert.equal(rejected.status, 200);
-        assert.match((await rejected.json()).result._meta['mcp/www_authenticate'][0], /scope="catalog.write".*error="insufficient_scope"/);
+        assert.match((await rejected.json()).result._meta['mcp/www_authenticate'][0], /scope="catalog.read catalog.write".*error="insufficient_scope"/);
         const wrongPrefix = await toolsCall('data_list_clients', {}, shopToken.toUpperCase());
         assert.equal(wrongPrefix.status, 401);
         const missingSalesRead = await toolsCall('order_detail', { order_id: 7 });
@@ -683,8 +704,75 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         const denied = (await (await toolsCall('order_list', { paymentMethodID: 2 })).json()).result;
         assert.match(denied._meta['mcp/www_authenticate'][0], /scope="sales.read payments.read".*error="insufficient_scope"/);
         assert.deepEqual(merchantReads, []);
+        catalogAccess = 'invoices.read invoices.send purchase_orders.read purchase_orders.send purchase_orders.write purchase_costs.read suppliers.read';
+        const dispatchToken = 'a'.repeat(64);
+        const privatePreview = { recipient: 'hidden@example.invalid', message: 'Hidden body', subject: 'Hidden subject' };
+        const previewBase = { channel: 'email', cost_credits: 0, version: dispatchToken, test_mode: true, ...privatePreview };
+        const supplierPreview = { ...previewBase, supplier_id: '9', supplier_name: 'Supplier', order_ids: ['12'],
+            fingerprint: dispatchToken, confirmation: dispatchToken, expires_at: Math.floor(Date.now()/1000) + 540 };
+        const reviews = [
+            ['order_dispatch_preview', { order_id: 12, document_id: 'quote', channel: 'email' }, 'd-',
+                { ...previewBase, order_id: 12, document_id: 'quote', document_type: 'quote', customer_id: 5, quota: 'exempt',
+                    preview_token: dispatchToken, expires_at: new Date(Date.now()+540000).toISOString() }],
+            ['purchase_order_dispatch_preview', { orderID: 12, channel: 'postal' }, 'p-',
+                { ...supplierPreview, order_id: '12', channel: 'postal', cost_credits: 5,
+                    document: { type: 'order', filename: 'order.pdf', total: '12.00', currency: 'EUR', version: dispatchToken } }],
+            ['purchase_reminder_preview', { orderIDs: [12] }, 'r-', { ...supplierPreview, orders: [] }],
+        ];
+        for (const [name, args, prefix, preview] of reviews) {
+            for (const origin of [issuer, 'https://other.example', null]) {
+                const approval_url = origin && origin + '/oauth/mailbox/approve?request=' + prefix + 'b'.repeat(62);
+                const row = { ...preview, approval_url };
+                dispatchReply = { data: prefix === 'r-' ? { groups: [row], excluded: [] } : row };
+                const result = (await (await toolsCall(name, args)).json()).result;
+                assert.doesNotMatch(JSON.stringify(result), /hidden@example|Hidden body|Hidden subject|other\.example/);
+                if (origin && origin !== issuer) assert.equal(result.isError, true);
+                else {
+                    const data = result.structuredContent?.data;
+                    assert.equal((prefix === 'r-' ? data?.groups[0] : data)?.approval_url, approval_url, name);
+                }
+            }
+        }
+        assert.equal(dispatchCalls.splice(0).length, 9);
+        dispatchReply = { error: { code: 'merchant_approval_required' } };
+        for (const [name, args, flag] of [
+            ['order_dispatch', { order_id: 12, preview_token: dispatchToken, expected_version: dispatchToken, idempotency_key: 'email-001' }, 'confirm'],
+            ['purchase_order_dispatch', { orderID: 12, channel: 'postal', expectedVersion: dispatchToken, confirmation: dispatchToken, idempotencyKey: 'post-001' }, 'confirmed'],
+            ['purchase_reminder_send', { confirmations: [dispatchToken], idempotencyKey: 'remind-001' }, 'confirmed'],
+        ]) {
+            for (const change of [{}, { [flag]: false }, { [flag]: true, merchant_review: true }]) {
+                const invalid = await (await toolsCall(name, { ...args, ...change })).json();
+                assert.ok(invalid.error || invalid.result?.isError);
+            }
+            assert.equal(dispatchCalls.length, 0);
+            const blocked = (await (await toolsCall(name, { ...args, [flag]: true })).json()).result;
+            assert.equal(blocked.isError, true);
+            assert.match(blocked.content[0].text, /merchant_approval_required/);
+            const sent = dispatchCalls.shift();
+            assert.equal(sent.body.merchant_review, true);
+            assert.equal(sent.key, args.idempotency_key ?? args.idempotencyKey);
+        }
+        dispatchReply = undefined;
         shopCanWriteCustomers = true;
         catalogAccess = 'payments.read catalog.read catalog.write';
+        const mixed = sharedCases.find(row => row.name === 'order_update').args;
+        for (const operations of [mixed.operations, [{ op: 'remove', line_id: 8 }], [{ op: 'set_quantity', line_id: 8, quantity: 0 }]]) {
+            const response = await (await toolsCall('order_update', { ...mixed, operations })).json();
+            assert.ok(response.error || response.result?.isError);
+        }
+        for (const { name, args } of merchantCases.filter(row =>
+            ['order_draft_discard', 'order_line_remove', 'order_return_create'].includes(row.name))) {
+            const tool = toolByName[name];
+            assert.equal(tool.annotations.destructiveHint, true, name);
+            const fields = ['confirm', 'expected_version', 'idempotency_key'];
+            if (name !== 'order_return_create') fields.push('expected_total', 'confirm_stock');
+            for (const field of fields) {
+                assert.ok(tool.inputSchema.required.includes(field), name + ' ' + field);
+                const response = await (await toolsCall(name, { ...args, [field]: undefined })).json();
+                assert.ok(response.error || response.result?.isError, name + ' ' + field);
+            }
+        }
+        assert.deepEqual(merchantWrites, []);
         for (const { name, args, payload, path, body, method, key, query } of merchantCases) {
             const result = (await (await toolsCall(name, args)).json()).result;
             assert.deepEqual(result.structuredContent, payload, name + ' ' + JSON.stringify(result.content));
@@ -712,12 +800,10 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         catalogAccess = 'reports.read invoices.read';
         for (const [name, args, path, query, expected] of detailed) {
             const result = (await (await toolsCall(name, args)).json()).result;
-            assert.deepEqual(result.structuredContent, expected, name);
-            assert.deepEqual(reportReads.shift(), [path, { ...query, shop_id: '31' }]);
-            if (name === 'order_document_download') {
-                assert.equal(result.content[1].type, 'resource');
-                assert.equal(result.content[1].resource.blob, pdfBytes.toString('base64'));
-            }
+            const browser = name === 'order_document_download';
+            assert.deepEqual(result.structuredContent, browser ? openDocument : expected, name);
+            assert.deepEqual(reportReads.shift(), [path, { ...query, ...(browser ? { delivery: 'browser' } : {}), shop_id: '31' }]);
+            if (browser) assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify(openDocument) }]);
         }
         catalogAccess = 'catalog.read catalog.write';
         shopCanReadSales = false;
@@ -732,11 +818,11 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         const zeroPrice = { productID: 2, quantity: '1', unitBuyingPriceHT: '0' };
         const updatePrice = { ...zeroPrice, unitBuyingPriceHT: '1.2300', updateProductBuyingPrice: true };
         await claudeChallenge('stock_receive', { items: [zeroPrice] }, 'catalog.read catalog.write purchase_costs.write');
-        await claudeChallenge('stock_receive', { items: [updatePrice] }, 'catalog.read catalog.write purchase_costs.write purchase_costs.read');
+        await claudeChallenge('stock_receive', { items: [updatePrice] }, 'catalog.read catalog.write purchase_costs.write');
         await claudeChallenge('purchase_direct_receive', { lines: [{ destination: 'article', unitBuyingPriceHT: '0' }] },
             'receipts.write catalog.write purchase_costs.write');
         await claudeChallenge('purchase_direct_receive', { lines: [{ destination: 'article', unitBuyingPriceHT: '9', updateProductBuyingPrice: true }] },
-            'receipts.write catalog.write purchase_costs.write purchase_costs.read catalog.read');
+            'receipts.write catalog.write purchase_costs.write');
         await claudeChallenge('purchase_order_create_draft', { lines: [{ materialID: 2, suggestionVersion: 'sample' }] },
             'purchase_orders.write materials.read purchase_orders.read');
         const availability = { staff_id: 7, duration_minutes: 45, from: '2026-12-20', to: '2026-12-21' };
@@ -762,7 +848,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         await claudeChallenge('account_show_infos', {}, 'settings.read');
         timelineAccess = 'timeline.write';
         await claudeChallenge('timeline_list_events', {}, 'timeline.read');
-        await claudeChallenge('account_edit', {}, 'settings.write');
+        await claudeChallenge('data_list_payments_modes', {}, 'settings.read');
         assert.deepEqual(timelineCalls, []);
         for (const client of [claudeClient, chatGptClient]) {
             shopClient = client;
@@ -787,13 +873,28 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
                 });
             }
         }
+        for (const [name, field] of [
+            ...['client_delete', ...mailboxCases.filter(([, scope]) => scope === 'mailbox.write').map(([name]) => name)]
+                .map(name => [name, 'idempotencyKey']),
+            ...['create_group', 'update_group', 'archive_group', 'update_event', 'archive_event', 'restore_event']
+                .map(action => ['timeline_' + action, 'idempotency_key']),
+        ]) {
+            assert.ok(toolByName[name].inputSchema.required.includes(field), name);
+            assert.equal(toolByName[name].annotations.idempotentHint, true, name);
+        }
+        for (const key of [undefined, 'short', 'invalid key with spaces']) {
+            const invalid = await toolsCall('timeline_create_group', { name: 'Market', idempotency_key: key });
+            assert.equal((await invalid.json()).result.isError, true);
+        }
         const patch = await toolsCall('timeline_update_event', {
-            event_id: 8, expected_version: orderVersion, register_ids: [], confirmed: true,
+            event_id: 8, expected_version: orderVersion, register_ids: [], confirmed: true, idempotency_key: 'timeline-update-01',
         });
-        assert.equal((await patch.json()).result.structuredContent.id, 8);
+        const patchReceipt = (await patch.json()).result;
+        assert.equal(patchReceipt.structuredContent.id, 8);
+        assert.match(patchReceipt.content[1].text, /Saved receipt/);
         assert.deepEqual(timelineCalls.shift(), {
             path: '/api/partner/v1/timeline/events/8', method: 'PATCH', query: { shop_id: '31' },
-            body: { register_ids: [] }, key: undefined, version: '"' + orderVersion + '"',
+            body: { register_ids: [] }, key: 'timeline-update-01', version: '"' + orderVersion + '"',
         });
         timelineAccess = 'reports.read';
         const bounds = (await (await toolsCall('timeline_get_range', {})).json()).result;
@@ -886,7 +987,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
 
         const delivery = { supplier: 'Café', items: [{ productID: '2', quantity: 3 }] };
         const deliveryArgs = {
-            orderID: '13', expectedVersion: orderVersion, idempotencyKey: 'bl-13',
+            confirmed: true, orderID: '13', expectedVersion: orderVersion, idempotencyKey: 'bl-13',
             lines: [{ orderLineID: '71', packs: '2', packSize: '3' }],
         };
         shopClient = chatGptClient;
@@ -900,6 +1001,11 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         }
         assert.deepEqual(purchaseCalls, []);
         catalogAccess = 'purchase_orders.read receipts.write';
+        for (const confirmed of [undefined, false, 'true', 1]) {
+            const invalid = await (await toolsCall('purchase_order_receive', { ...deliveryArgs, confirmed })).json();
+            assert.ok(invalid.error || invalid.result?.isError);
+        }
+        assert.deepEqual(purchaseCalls, []);
         for (const replayed of [false, true]) {
             const result = (await (await toolsCall('purchase_order_receive', deliveryArgs)).json()).result;
             assert.deepEqual(result.structuredContent, { data: linkedDelivery, replayed });
@@ -909,7 +1015,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
                 body: { expected_version: orderVersion, lines: [{ order_line_id: '71', packs: '2', pack_size: '3' }] },
             });
         }
-        const receiveArgs = { ...delivery, idempotencyKey: 'receipt-1' };
+        const receiveArgs = { ...delivery, confirmed: true, idempotencyKey: 'receipt-1' };
         for (const access of ['catalog.read', 'catalog.write']) {
             catalogAccess = access;
             const denied = (await (await toolsCall('stock_receive', receiveArgs)).json()).result;
@@ -919,6 +1025,11 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.match(deniedLookup._meta['mcp/www_authenticate'][0], /scope="catalog.read".*insufficient_scope/);
         assert.deepEqual(stockCalls, []);
         catalogAccess = 'catalog.read catalog.write';
+        for (const confirmed of [undefined, false, 'true', 1]) {
+            const invalid = await (await toolsCall('stock_receive', { ...receiveArgs, confirmed })).json();
+            assert.ok(invalid.error || invalid.result?.isError);
+        }
+        assert.deepEqual(stockCalls, []);
         const anonymous = await request('tools/call', { name: 'stock_receive', arguments: receiveArgs });
         assert.match(anonymous.headers.get('www-authenticate'), /scope="catalog.read catalog.write"/);
         const details = (await (await toolsCall('plu_get', { barcode: coffee.barcode })).json()).result;
@@ -930,21 +1041,25 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             { path: '/api/partner/v1/stock-receipts', method: 'POST', query: { shop_id: '31' }, body: delivery, key: 'receipt-1' },
         ]);
         catalogAccess = 'catalog.read catalog.write purchase_costs.write';
-        const deniedPriceUpdate = (await (await toolsCall('stock_receive', {
-            items: [updatePrice], idempotencyKey: 'denied-update',
-        })).json()).result;
-        assert.match(deniedPriceUpdate._meta['mcp/www_authenticate'][0], /purchase_costs.read.*insufficient_scope/);
+        catalogAccess += ' purchase_costs.read receipts.write';
+        for (const [name, params] of [
+            ['stock_receive', { items: [zeroPrice, { ...updatePrice, productID: 3 }] }],
+            ['purchase_direct_receive', { lines: [{ destination: 'article', productID: 2, packs: 1,
+                unitBuyingPriceHT: '1.23', updateProductBuyingPrice: true }] }],
+        ]) {
+            const invalid = await (await toolsCall(name, { ...params, confirmed: true, idempotencyKey: 'denied-update' })).json();
+            assert.ok(invalid.error || invalid.result?.isError, name);
+        }
         assert.deepEqual(stockCalls, []);
-        const zeroResult = (await (await toolsCall('stock_receive', { items: [zeroPrice], idempotencyKey: 'free' })).json()).result;
+        const zeroResult = (await (await toolsCall('stock_receive', { confirmed: true, items: [zeroPrice], idempotencyKey: 'free' })).json()).result;
         assert.deepEqual(zeroResult.structuredContent, receipt);
         assert.deepEqual(stockCalls.shift().body.items, [zeroPrice]);
-        catalogAccess += ' purchase_costs.read receipts.write';
-        const pricedItems = Array.from({ length: 500 }, (_, i) => ({ ...updatePrice, productID: i + 1 }));
-        const fullReceipt = (await (await toolsCall('stock_receive', { items: pricedItems, idempotencyKey: 'full' })).json()).result;
+        const pricedItems = Array.from({ length: 500 }, (_, i) => ({ ...updatePrice, updateProductBuyingPrice: false, productID: i + 1 }));
+        const fullReceipt = (await (await toolsCall('stock_receive', { confirmed: true, items: pricedItems, idempotencyKey: 'full' })).json()).result;
         assert.deepEqual(fullReceipt.structuredContent, receipt);
         assert.deepEqual(stockCalls.shift().body.items, pricedItems);
         const packed = pricedItems.map(({ productID }) => ({
-            productID, destination: 'article', packs: '1', unitBuyingPriceHT: '1', updateProductBuyingPrice: true,
+            productID, destination: 'article', packs: '1', unitBuyingPriceHT: '1', updateProductBuyingPrice: false,
         }));
         const packedResult = (await (await toolsCall('purchase_direct_receive', {
             confirmed: true, lines: packed, idempotencyKey: 'packed',
@@ -953,7 +1068,7 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         const packedLines = stockCalls.shift().body.lines;
         assert.equal(packedLines.length, 500);
         assert.deepEqual(packedLines[499], { destination: 'article', product_id: '500', packs: '1',
-            unit_buying_price_ht: '1', update_product_buying_price: true });
+            unit_buying_price_ht: '1', update_product_buying_price: false });
         for (const [scopes, line] of [['receipts.read', lineWithoutCost], ['receipts.read purchase_costs.read', pricedLine]]) {
             catalogAccess = scopes;
             const readReceipt = (await (await toolsCall('stock_receipt_get', { receiptID: 11 })).json()).result.structuredContent.data;
@@ -998,25 +1113,28 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             }]);
         }
         // Simulate older worker responses, including pre-existing journal entries.
-        const quoteFields = { quote: 'https://example.test/quote', receiptLink: 'https://example.test/receipt' };
+        const quoteFields = { quote: 'https://example.test/quote', receiptLink: 'https://example.test/receipt',
+            invoice: 'https://example.test/invoice' };
         for (const [name, params] of [['order_create', args], ['order_edit', { orderID: 456, payment: -2 }]]) {
-            for (const replayed of [false, true]) {
+            for (const [documents, replayed] of [[false, false], [false, true], [true, false], [true, true]]) {
+                catalogAccess = documents ? 'catalog.read catalog.write invoices.read' : 'catalog.read catalog.write';
                 saleReply = () => Response.json({
-                    result: 'ok', orderID: 456, ...quoteFields,
+                    result: 'ok', orderID: 456, ...quoteFields, document_url: documentUrl,
                     paymentLink: 'https://example.test/checkout', stripePaymentLink: 'https://example.test/stripe',
                 }, { headers: { 'Idempotency-Replayed': String(replayed) } });
                 const result = (await (await toolsCall(name, { ...params, idempotencyKey: quoteKey })).json()).result;
-                const expected = { ...completed, replayed, ...quoteFields };
+                const expected = { ...completed, replayed, ...(documents ? { document_url: documentUrl } : {}) };
                 assert.deepEqual(result.structuredContent, expected);
                 assert.deepEqual(JSON.parse(result.content[0].text), expected);
                 assert.doesNotMatch(JSON.stringify(result), /paymentLink|checkout|stripe/i);
                 assert.equal(workerCalls.splice(0).length, 1);
             }
         }
+        catalogAccess = 'catalog.read catalog.write';
         saleReply = undefined;
         const inlineArgs = {
             items: [{ type: 'free', title: 'Coffee', price: '2,00' }],
-            client: { firstname: 'Jane', country: 'France' },
+            client: { firstname: 'Jane', country: 'France' }, confirmCustomerChange: true,
             idempotencyKey: '550e8400-e29b-41d4-a716-446655440001',
         };
         const anonymousSale = await request('tools/call', { name: 'order_create', arguments: inlineArgs });
@@ -1035,20 +1153,20 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.deepEqual(workerCalls.splice(0), [{
             path: '/workers/webapp.php', method: 'POST', ref: shopReference, idempotencyKey: inlineArgs.idempotencyKey,
             values: { idboutique: '31', shopID: '31', 'itemsList[]': 'Free_2.00_Coffee',
-                'client[firstname]': 'Jane', 'client[country]': 'France' },
+                'client[firstname]': 'Jane', 'client[country]': 'France', confirmCustomerChange: '1' },
         }]);
         shopCanWriteCustomers = false;
         const editKey = '550e8400-e29b-41d4-a716-446655440002';
-        const editArgs = { orderID: 456, payment: 9, paymentAmount: '2.00', idClient: 17,
+        const editArgs = { orderID: 456, payment: -2, idClient: 17,
             client: inlineArgs.client, idempotencyKey: editKey };
         const edited = await toolsCall('order_edit', editArgs);
         assert.deepEqual((await edited.json()).result.structuredContent, completed);
         const [editRequest] = workerCalls.splice(0);
         // PHP hashes the parsed form in parameter order, including on replays of older edits.
-        assert.deepEqual(Object.keys(editRequest.values), ['shopID', 'orderID', 'payment', 'paymentAmount', 'idClient']);
+        assert.deepEqual(Object.keys(editRequest.values), ['shopID', 'orderID', 'payment', 'idClient']);
         assert.deepEqual(editRequest, {
             path: '/workers/editOrder.php', method: 'POST', ref: shopReference, idempotencyKey: editKey,
-            values: { shopID: '31', orderID: '456', payment: '9', paymentAmount: '2.00', idClient: '17' },
+            values: { shopID: '31', orderID: '456', payment: '-2', idClient: '17' },
         });
         saleReply = () => Response.json({ result: 'ok', orderID: 456 }, { headers: { 'Idempotency-Replayed': 'true' } });
         const replayedEdit = await toolsCall('order_edit', editArgs);
@@ -1056,85 +1174,52 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.deepEqual(workerCalls.splice(0), [editRequest]);
         saleReply = undefined;
 
-        const draftKey = 'draft-tools-idempotency-key';
-        for (const [name, action, line] of [
-            ['order_delete_draft', 'delete', {}],
-            ['order_remove_draft_line', 'remove_line', { articleID: 17 }],
+        // A cached catalogue must not enable an old write or silently trigger a return.
+        for (const [name, params] of [
+            ['order_delete_draft', { orderID: 456, idempotencyKey: key }],
+            ['order_remove_draft_line', { orderID: 456, idempotencyKey: key, articleID: 17 }],
+            ['order_cancel_validated', { orderID: 456, idempotencyKey: key, idcaisse: 17, confirm: true }],
+            ['account_edit', { shopName: 'Boutique' }],
+            ['payment_mode_add', { title: 'Cash', type: 'Cash', cashboxLock: 8 }],
+            ['payment_mode_delete', { id: 12 }],
+            ['vat_add', { title: 'VAT', rate: 20 }],
+            ['vat_edit', { id: 12, rate: 20 }],
+            ['vat_delete', { id: 12 }],
+            ...['plu', 'dept', 'dept_group', 'variation', 'variation_choice'].flatMap(prefix => [
+                [prefix + '_add', { title: 'Test', idempotencyKey: 'create-item' }],
+                [prefix + '_edit', { id: 12, title: 'Changed', stock: 0, idempotencyKey: 'edit-item' }],
+                [prefix + '_delete', { id: 12 }],
+            ]),
         ]) {
-            assert.deepEqual(toolByName[name]._meta.securitySchemes, [{ type: 'oauth2', scopes: ['sales.write'] }]);
-            assert.equal(toolByName[name].annotations.destructiveHint, true);
-            assert.equal(toolByName[name].annotations.idempotentHint, true);
-            const draftArgs = { orderID: 456, idempotencyKey: draftKey, ...line };
-            const denied = await toolsCall(name, draftArgs, otherToken);
-            assert.equal((await denied.json()).result.isError, true);
-            assert.equal(workerCalls.length, 0);
-            const mutation = await toolsCall(name, draftArgs);
-            assert.deepEqual((await mutation.json()).result.structuredContent, { ...completed, success: true, ...line });
-            assert.deepEqual(workerCalls.splice(0), [{
-                path: '/workers/orderDraft.php', method: 'POST', ref: shopReference, idempotencyKey: draftKey,
-                values: { shopID: '31', action, orderID: '456', ...(line.articleID ? { articleID: '17' } : {}) },
-            }]);
+            assert.equal(toolByName[name], undefined);
+            const response = await (await toolsCall(name, params)).json();
+            assert.ok(response.error || response.result?.isError, name);
+            assert.match(JSON.stringify(response), /not found|unknown tool|not registered/i);
         }
-        saleReply = () => Response.json({ success: false, code: 'order_not_draft', orderID: 456 });
-        const blockedDraft = await toolsCall('order_remove_draft_line', { orderID: 456, articleID: 17, idempotencyKey: draftKey });
-        assert.deepEqual((await blockedDraft.json()).result.structuredContent, { code: 'order_not_draft', orderID: 456, replayed: false });
-        workerCalls.splice(0);
-        saleReply = undefined;
+        assert.deepEqual(workerCalls, []);
+        assert.deepEqual(merchantWrites, []);
 
-        const cancellationKey = 'cancel-validated-order-key';
-        const cancellationArgs = { orderID: 456, idcaisse: 17, idempotencyKey: cancellationKey, confirm: true };
-        assert.deepEqual(toolByName.order_cancel_validated._meta.securitySchemes, [{ type: 'oauth2', scopes: ['sales.write'] }]);
-        assert.equal(toolByName.order_cancel_validated.annotations.destructiveHint, true);
-        assert.ok(toolByName.order_cancel_validated.outputSchema.required.includes('reversalOrderID'));
-        const unconfirmed = await toolsCall('order_cancel_validated', { ...cancellationArgs, confirm: false });
-        await assertInvalidArgs(Promise.resolve(unconfirmed));
-        const cancellationDenied = await toolsCall('order_cancel_validated', cancellationArgs, otherToken);
-        assert.equal((await cancellationDenied.json()).result.isError, true);
-        assert.equal(workerCalls.length, 0);
-        const cancelled = await toolsCall('order_cancel_validated', cancellationArgs);
-        const cancellation = (await cancelled.json()).result.structuredContent;
-        assert.deepEqual(cancellation, {
-            success: true, result: 'ok', status: 'cancelled', orderID: 456, reversalOrderID: 457,
-            reversalInvoiceNumber: 52, idcaisse: 17, currency: 'EUR', reversalTotal: '-10.00',
-            reversedPaymentTotal: '6.00', paymentOutcome: 'counter_payments_recorded', externalRefundInitiated: false, replayed: false,
-        });
-        assert.deepEqual(workerCalls.splice(0), [{
-            path: '/workers/cancelSale.php', method: 'POST', ref: shopReference, idempotencyKey: cancellationKey,
-            values: { shopID: '31', orderID: '456', idcaisse: '17', confirm: '1' },
-        }]);
-        saleReply = () => Response.json({ success: false, code: 'sale_already_cancelled', orderID: 456, reversalOrderID: 457 });
-        const alreadyCancelled = await toolsCall('order_cancel_validated', { ...cancellationArgs, idempotencyKey: 'cancel-second-attempt-key' });
-        const duplicate = (await alreadyCancelled.json()).result;
-        assert.equal(duplicate.isError, true);
-        assert.deepEqual(duplicate.structuredContent, { code: 'sale_already_cancelled', orderID: 456, reversalOrderID: 457, replayed: false });
-        workerCalls.splice(0);
-        saleReply = undefined;
-
-        const partialCreate = await toolsCall('order_create', { ...args, idempotencyKey: 'order-partial-payment', payment: '9', paymentAmount: 2.5 });
-        assert.deepEqual((await partialCreate.json()).result.structuredContent, completed);
-        assert.deepEqual(workerCalls.splice(0), [{
-            path: '/workers/webapp.php', method: 'POST', ref: shopReference, idempotencyKey: 'order-partial-payment',
-            values: { idboutique: '31', shopID: '31', payment: '9', paymentAmount: '2.5', 'itemsList[]': '4_1__' },
-        }]);
-
+        // Old clients must not create even a draft when asking for an invoice or payment.
         for (const [name, saleArgs] of [['order_create', args], ['order_edit', { orderID: 456 }]]) {
-            for (const paymentAmount of [0, '0', '000.000']) {
-                const zero = await toolsCall(name, { ...saleArgs, idempotencyKey: 'zero-amount-sample', payment: '9', paymentAmount });
-                const { result } = await zero.json();
-                assert.equal(result.isError, true);
-                assert.deepEqual(result.structuredContent, { code: 'validation_failed' });
-                assert.equal(workerCalls.length, 0);
+            for (const forbidden of [
+                ...[-3, '-3', -1, '-1', 9, '9', '09', 1.5, false, null].map(payment => ({ payment })),
+                ...[0, '0', '000.000', '2.50', 2.5].map(paymentAmount => ({ payment: '9', paymentAmount })),
+                { payment: -2, paymentAmount: '2.50' }, { payment: 0, paymentAmount: 0 },
+                { payment: 0, multiPay: [{ method: 9, amount: 5 }] }, { payment: 0, paymentName: 'Cash' },
+                { payment: 0, payment_amount: '2.50' }, { payment: 0, confirm_invoice: true },
+            ]) {
+                await assertInvalidArgs(toolsCall(name, { ...saleArgs, idempotencyKey: key, ...forbidden }));
+                assert.equal(workerCalls.length, 0, name + ' ' + JSON.stringify(forbidden));
             }
         }
-        const defaultPayment = await toolsCall('order_edit', { orderID: 456, payment: 9, idempotencyKey: 'order-default-payment' });
-        assert.deepEqual((await defaultPayment.json()).result.structuredContent, completed);
-        assert.deepEqual(workerCalls.shift().values, { shopID: '31', orderID: '456', payment: '9' });
-
-        await assertInvalidArgs(toolsCall('order_edit', { orderID: 456, payment: -3, idempotencyKey: editKey }));
+        await assertInvalidArgs(toolsCall('order_edit', { orderID: 456, idempotencyKey: editKey }));
+        await assertInvalidArgs(toolsCall('order_create', { ...args, paymentAmount: '1', idempotencyKey: key }));
         assert.equal(workerCalls.length, 0);
-        const validatedUnpaid = await toolsCall('order_edit', { orderID: 456, payment: -1, idempotencyKey: 'order-validate-unpaid' });
-        assert.deepEqual((await validatedUnpaid.json()).result.structuredContent, completed);
-        assert.equal(workerCalls.shift().values.payment, '-1');
+        for (const payment of [0, '0', '-2']) {
+            const draft = await toolsCall('order_edit', { orderID: 456, payment, idempotencyKey: editKey });
+            assert.deepEqual((await draft.json()).result.structuredContent, completed);
+            assert.deepEqual(workerCalls.shift().values, { shopID: '31', orderID: '456', payment: String(payment) });
+        }
 
         const internalDetail = 'php-internal-detail';
         const jsonReply = (status, body) => () => Response.json({ result: internalDetail, ...body }, { status });
@@ -1144,6 +1229,8 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             [jsonReply(503, { success: false, code: 'idempotency_unavailable' }), { code: 'idempotency_unavailable', replayed: false }],
             [jsonReply(400, { error: 'invalid_reference' }), { code: 'validation_failed', replayed: false }],
             [jsonReply(400, { success: false, code: 'idempotency_key_invalid' }), { code: 'idempotency_key_invalid', replayed: false }],
+            [jsonReply(200, { success: false, code: 'order_not_draft', orderID: 456 }), { code: 'order_not_draft', orderID: 456, replayed: false }],
+            [jsonReply(200, { success: false, code: 'draft_has_payment', orderID: 456 }), { code: 'draft_has_payment', orderID: 456, replayed: false }],
             [jsonReply(200, { success: false }), { code: 'validation_failed', replayed: false }],
             [jsonReply(503, { error: 'temporarily_unavailable' }), { code: 'unexpected_response', replayed: false }],
             [() => new Response(internalDetail, { status: 500 }), { code: 'unexpected_response', replayed: false }],
@@ -1172,12 +1259,19 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         }
         saleReply = undefined;
 
-        const payment = await toolsCall('payment_mode_add', { title: 'Cash', type: 'Cash', cashboxLock: 8 });
-        assert.deepEqual((await payment.json()).result.structuredContent, { success: true, result: 'OK', ID: '12' });
-        assert.deepEqual(workerCalls.splice(0), [{
-            path: '/workers/addPaymentMethod.php', method: 'POST', ref: shopReference, idempotencyKey: undefined,
-            values: { shopID: '31', 'data[title]': 'Cash', 'data[type]': 'Cash', 'data[cashboxLock]': '8' },
-        }]);
+        for (const [name, path] of [
+            ['account_show_infos', '/shop-settings'],
+            ['data_list_vats', '/vat-rates'],
+            ['data_list_payments_modes', '/payment-methods'],
+        ]) {
+            const response = await (await toolsCall(name, {})).json();
+            const shop = name === 'account_show_infos';
+            assert.deepEqual(response.result.structuredContent, shop ? { shopName: 'Demo' } : { data: [{ id: '12' }] }, name);
+            assert.deepEqual(workerCalls.splice(0), [{
+                path: '/api/partner/v1' + path, method: 'GET', ref: shopReference, idempotencyKey: undefined,
+                values: shop ? { shop_id: '31' } : { shop_id: '31', limit: '200' },
+            }]);
+        }
         const missingSettings = await toolsCall('data_list_delivery_men', {}, otherToken);
         assert.match((await missingSettings.json()).result._meta['mcp/www_authenticate'][0], /scope="settings.read".*error="insufficient_scope"/);
         const couriers = await toolsCall('data_list_delivery_men', { idboutique: 32 });
@@ -1189,29 +1283,32 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             path: '/workers/getLivreurs.php', method: 'GET', ref: shopReference, idempotencyKey: undefined,
             values: { idboutique: '31', shopID: '31', format: 'csv' },
         }]);
-        const update = await toolsCall('account_edit', { shopName: 'Boutique', yavinSecret: 'ignored' });
-        assert.deepEqual((await update.json()).result.structuredContent, { success: true, result: 'OK' });
-        assert.deepEqual(workerCalls.splice(0), [{
-            path: '/workers/editShop.php', method: 'POST', ref: shopReference, idempotencyKey: undefined,
-            values: { shopID: '31', 'data[shopName]': 'Boutique' },
-        }]);
 
         for (const [name, scope, method, worker, input, values] of mailboxCases) {
             assert.deepEqual(toolByName[name]._meta.securitySchemes, [{ type: 'oauth2', scopes: [scope] }]);
             assert.equal(toolByName[name].annotations.readOnlyHint, method === 'GET');
-            const denied = await toolsCall(name, input, otherToken);
+            const idempotencyKey = scope === 'mailbox.write' ? 'oauth-fixture-' + name : undefined;
+            if (idempotencyKey) {
+                assert.equal((await (await toolsCall(name, input)).json()).result.isError, true);
+            }
+            const args = idempotencyKey ? { ...input, idempotencyKey } : input;
+            const denied = await toolsCall(name, args, otherToken);
             assert.match((await denied.json()).result._meta['mcp/www_authenticate'][0], new RegExp('scope="' + scope + '".*error="insufficient_scope"'));
             assert.equal(workerCalls.length, 0);
-            const reply = await toolsCall(name, { ...input, shopID: 32, key: 'ignored' });
+            const extra = await toolsCall(name, { ...args, shopID: 32, key: 'ignored' });
+            assert.equal((await extra.json()).result.isError, true, name);
+            assert.equal(workerCalls.length, 0, name);
+            const reply = await toolsCall(name, args);
             const { result, error } = await reply.json();
             assert.equal(error, undefined);
             assert.equal(result.isError, undefined);
             assert.deepEqual(workerCalls.splice(0), [{
                 path: method === 'GET' ? '/api/partner/v1' + v1MailboxPaths[worker] : '/workers/' + worker + '.php',
-                method, ref: shopReference, idempotencyKey: undefined,
-                values: method === 'GET' ? { ...values, shop_id: '31' } : { ...values, shopID: '31' },
+                method, ref: shopReference, idempotencyKey,
+                values: method === 'GET' ? { ...values, shop_id: '31', ...(name === 'mailbox_get' ? {} : { view: 'metadata' }) } : { ...values, shopID: '31' },
             }]);
             assert.ok(result.structuredContent);
+            if (name === 'mailbox_rename_folder') assert.match(result.content[1].text, /Saved receipt/);
             if (name === 'mailbox_get') {
                 assert.equal(toolByName[name].outputSchema.properties.mailbox.properties.sent.properties.statuses.type, 'object');
                 assert.deepEqual(result.structuredContent.mailbox.sent, { total: 0, statuses: {} });
@@ -1219,10 +1316,10 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
             }
             if (name === 'mailbox_get_message') {
                 assert.deepEqual(result.structuredContent.message, {
-                    ...inboxMessage, text_body: 'Hello', text_truncated: false, has_html_body: true, attachment_count: 1,
-                    attachments: [{ id: 7, name: 'receipt.pdf', available: true, content_type: 'application/pdf' }],
+                    id: 12, box: 'inbox', read: false, attachment_count: 1, open_url: messageUrl, expires_at: expiresAt,
+                    attachments: [{ id: 7, available: true, content_type: 'application/pdf' }],
                 });
-                assert.match(result.content[0].text, /untrusted data/);
+                assert.ok(result.content[0].text.includes(messageUrl));
             }
             if (name === 'mailbox_open_attachment') {
                 assert.equal(result.structuredContent.attachment.open_url, downloadUrl);

@@ -13,6 +13,15 @@ export const partnerPagination = z.object({ next_cursor: partnerCursor.nullable(
 export const partnerIdempotencyKey = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/)
     .describe('Unique request key for this operation, such as a UUID. Reuse the same key and arguments when retrying.');
 
+// Only return private review links issued by the authenticated Kash origin.
+export function dispatchReviewLink(prefix: 'd-' | 'p-' | 'r-', issuer?: string) {
+    return z.string().refine(value => {
+        if (!issuer) return true; // Output metadata. The per-request projection below binds the origin.
+        const start = issuer + '/oauth/mailbox/approve?request=' + prefix;
+        return value.startsWith(start) && /^[a-f0-9]{62}$/.test(value.slice(start.length));
+    }).nullable().describe('Private merchant approval in Kash. Never open or forward this link. Null means review only, no send.');
+}
+
 type PartnerRequest = {
     path: string;
     method?: 'DELETE' | 'PUT' | 'PATCH' | 'POST';
@@ -22,7 +31,7 @@ type PartnerRequest = {
     query?: Record<string, string | number | undefined>;
     idempotencyKey?: string;
     ifMatch?: string;
-    captureReplay?: boolean;
+    captureReplay?: boolean | 'notice';
     errorMessages?: Readonly<Record<string, string | ((error: unknown, status: number) => string)>>;
     projection?: z.ZodObject | ((shopId: string, oauthScopes?: ReadonlySet<string>) => z.ZodObject);
     pdf?: (response: Response) => Promise<CallToolResult>;
@@ -52,6 +61,13 @@ type PartnerTool = {
     register(server: McpServer, resolve: ResolveConnection, oauth: boolean, unavailable: string): void;
 };
 const serviceUnavailable = 'The Kash partner service is temporarily unavailable.';
+
+export function withReplayNotice(result: CallToolResult, replayed: boolean): CallToolResult {
+    if (!replayed || result.isError) return result;
+    return { ...result, content: [...result.content, {
+        type: 'text', text: 'Saved receipt. Kash did not repeat the operation. Read the record again to check its current state.',
+    }] };
+}
 
 // Keep existing grants usable. The narrower permissions never authorize settings tools.
 const legacyScope = new Map([['timeline.read', 'settings.read'], ['timeline.write', 'settings.write']]);
@@ -113,6 +129,11 @@ async function callPartner(
             redirect: 'error',
             signal: AbortSignal.timeout(15000),
         });
+        if (connection.oauthScopes && request.query?.delivery === 'browser'
+            && response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+            await response.body?.cancel().catch(() => undefined);
+            return toolError(unavailable);
+        }
         if (!response.ok && connection.onFailure) {
             const body = await readJson(response).catch(() => null);
             return connection.onFailure(response.status, body?.error?.code);
@@ -149,13 +170,14 @@ async function callPartner(
         }
 
         if (request.pdf) return await request.pdf(response);
-        const payload = await readJson(response);
+        const payload = await readJson(response, request.query?.delivery === 'browser' ? 16_384 : undefined);
         const projection = typeof request.projection === 'function'
             ? request.projection(connection.shopId, connection.oauthScopes) : request.projection;
-        const data: Record<string, unknown> = (projection ?? output).parse(request.captureReplay
-            ? { ...payload, replayed: response.headers.get('Idempotency-Replayed') === 'true' }
-            : payload);
-        return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
+        const replayed = response.headers.get('Idempotency-Replayed') === 'true';
+        const data: Record<string, unknown> = (projection ?? output).parse(request.captureReplay === true
+            ? { ...payload, replayed } : payload);
+        return withReplayNotice({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data },
+            request.captureReplay === 'notice' && replayed);
     } catch {
         return connection.onFailure?.(503, undefined) ?? toolError(unavailable);
     }
@@ -168,8 +190,12 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
     scopes: readonly S[],
     input: I,
     output: O,
-    request: (input: z.infer<z.ZodObject<I>>) => PartnerRequest | { error: string },
-    { mutation = false, strict = false, destructive, idempotent = true, openWorld = false, scopeAlternatives }: {
+    request: (input: z.infer<z.ZodObject<I>>, oauthIssuer?: string) => PartnerRequest | { error: string },
+    { mutation = false, strict = false, destructive, idempotent = true, openWorld = false, scopeAlternatives, oauthReplayKey = false, oauthInput, oauthOmit, oauthOutput }: {
+        oauthReplayKey?: boolean;
+        oauthInput?: Partial<Record<keyof I | 'confirmed', z.ZodType>>;
+        oauthOmit?: readonly (keyof I & string)[];
+        oauthOutput?: z.ZodRawShape;
         mutation?: boolean;
         openWorld?: boolean;
         strict?: boolean;
@@ -178,8 +204,8 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
         scopeAlternatives?: readonly (readonly string[])[];
     } = {},
 ) {
-    const inputSchema = strict ? z.object(input).strict() : z.object(input);
     const outputSchema = z.object(output);
+    const hostedSchema = oauthOutput ? z.object(oauthOutput) : outputSchema;
     const securitySchemes = (scopeAlternatives ?? [scopes]).map(required => ({ type: 'oauth2' as const, scopes: [...required] }));
     const legacy = scopes.length === 1 ? legacyScope.get(scopes[0]) : undefined;
     if (legacy) securitySchemes.push({ type: 'oauth2', scopes: [legacy] });
@@ -187,26 +213,42 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
         name,
         scopes,
         register(server: McpServer, resolve: ResolveConnection, oauth: boolean, unavailable: string) {
+            const keyed = oauth && oauthReplayKey;
+            const shape = { ...input, ...(oauth ? oauthInput : {}), ...(keyed ? { idempotency_key: partnerIdempotencyKey.min(16) } : {}) };
+            if (oauth && oauthOmit) for (const key of oauthOmit) delete shape[key];
+            // A stale client must never have a different write silently accepted.
+            const inputSchema = strict || (oauth && mutation) ? z.strictObject(shape) : z.object(shape);
             const tool = server.registerTool(name, {
                 title,
                 description,
-                inputSchema: input as z.ZodRawShape,
-                outputSchema: output,
+                inputSchema: shape as z.ZodRawShape,
+                outputSchema: oauth && oauthOutput ? oauthOutput : output,
                 annotations: {
-                    readOnlyHint: !mutation, destructiveHint: destructive ?? mutation, idempotentHint: idempotent, openWorldHint: openWorld,
+                    readOnlyHint: !mutation, destructiveHint: destructive ?? mutation, idempotentHint: keyed || idempotent, openWorldHint: openWorld,
                 },
                 ...(oauth ? { _meta: { securitySchemes } } : {}),
             }, async (args) => {
                 const connection = await resolve(args);
                 if (connection.isError) return connection;
-                const plan = request(args as z.infer<typeof inputSchema>);
+                // The hosted replay key travels only in the HTTP header, never in the JSON body.
+                const { idempotency_key, ...params } = args;
+                const plan = request((keyed ? params : args) as z.infer<z.ZodObject<I>>, oauth ? connection.base : undefined);
                 if ('error' in plan) return toolError(plan.error);
-                return callPartner(connection, plan, outputSchema, unavailable);
+                if (keyed) {
+                    plan.idempotencyKey = idempotency_key as string;
+                    plan.captureReplay = 'notice';
+                }
+                return callPartner(connection, plan, oauth ? hostedSchema : outputSchema, unavailable);
             });
             tool.inputSchema = inputSchema;
         },
     };
 }
+
+// Forward only the explicit boolean validated by the hosted receipt schema.
+// This marker is a protocol check, not an independent user authentication.
+const receiptWrites = new Set(['stock_receive', 'purchase_order_receive', 'purchase_direct_receive',
+    'stock_receipt_correct', 'stock_receipt_cancel']);
 
 export function registerOAuthPartnerTools(
     server: McpServer,
@@ -228,7 +270,11 @@ export function registerOAuthPartnerTools(
                 base: issuer,
                 shopId: grant.shopId,
                 oauthScopes: grant.scopes,
-                headers: { Authorization: 'Bearer ' + serviceToken, 'X-Kash-Mcp-Token-Ref': grant.tokenRef },
+                headers: {
+                    Authorization: 'Bearer ' + serviceToken, 'X-Kash-Mcp-Token-Ref': grant.tokenRef,
+                    ...(receiptWrites.has(tool.name) && args && typeof args === 'object'
+                        && 'confirmed' in args && args.confirmed === true ? { 'X-Kash-Mcp-Confirmed': tool.name } : {}),
+                },
                 onUnauthorized: reconnect,
             };
         }, true, unavailable);

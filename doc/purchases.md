@@ -39,7 +39,7 @@ Choose one method for the shipment. Recording it twice would credit stock twice.
 }
 ```
 
-4. Check `result.isError` first. On success, inspect `result.structuredContent.data`. Show the user the `added`, `new_stock` and `remaining` quantities and the `remainder`. Preview makes no reservation. If `can_receive` is true and the user approves, pass the same arguments to `purchase_order_receive` with a fresh `idempotencyKey`. This tool does not take a `confirmed` argument.
+4. Check `result.isError` first. On success, inspect `result.structuredContent.data`. Show the user the `added`, `new_stock` and `remaining` quantities and the `remainder`. Preview makes no reservation. If `can_receive` is true and the user approves, pass the same arguments to `purchase_order_receive` with a fresh `idempotencyKey`. Include `confirmed: true` when posting through hosted merchant OAuth. Omit it on managed STDIO and on the preview.
 5. Check the returned `data.id` with `stock_receipt_get` as `receiptID`. You can also search `stock_receipt_list` by order, supplier, product, material, origin, status or date. Each subsequent delivery needs a new key and the latest version.
 
 Send 1–500 unique order lines. Use decimal strings with a dot for `packs` and `packSize` (up to six decimal places each). For articles the stock quantity must fit five decimal places, or be a whole number for pieces.
@@ -48,15 +48,17 @@ Send 1–500 unique order lines. Use decimal strings with a dot for `packs` and 
 
 Use the following fields on `stock_receive.items[]` or on `purchase_direct_receive.lines[]` with `destination: "article"`. Leave them out for a delivery against a purchase order, a material or a non-stock line.
 
+On hosted merchant OAuth, confirm the exact products, quantities and costs with the merchant before sending `confirmed: true`. A receipt records the cost of this delivery only. For a separate change to the product buying price, review its current version and confirm `product_update` with `catalog.read`, `catalog.write`, `purchase_costs.read` and `purchase_costs.write`.
+
 | Intent | Fields | Additional permissions |
 | --- | --- | --- |
 | Add stock only | Omit both fields | None |
 | Record a cost on this receipt | `"unitBuyingPriceHT": "1.2500"` | `purchase_costs.write` |
-| Also replace the product’s default buying price | Specify the unit price and `"updateProductBuyingPrice": true` after explicit user approval | `purchase_costs.write`, `purchase_costs.read` and `catalog.read` |
+| Managed STDIO only — also replace the product’s default buying price | Specify the unit price and `"updateProductBuyingPrice": true` after explicit user approval | `purchase_costs.write`, `purchase_costs.read` and `catalog.read` |
 
 Use a decimal **string** in shop currency before tax, per stock unit, with up to nine integer digits and four fractional digits. An explicit `"0"` sets a zero price. Omitting the price leaves it unspecified. Verify that purchase price management is enabled, the shop is eligible and the currency is known. The update flag defaults to false. It applies only to its own line.
 
-This example records two boxes of six units at 1.25 each. It credits 12 units, records a total cost of 15.00 and replaces the product’s default buying price with 1.25.
+This example records two boxes of six units at 1.25 each. It credits 12 units, records a total cost of 15.00 and leaves the product’s default buying price unchanged.
 
 ```json
 {
@@ -65,7 +67,7 @@ This example records two boxes of six units at 1.25 each. It credits 12 units, r
     "supplier": "Example Mill",
     "lines": [
       {"destination":"article","productID":"8","packs":2,"packSize":6,
-       "unitBuyingPriceHT":"1.25","updateProductBuyingPrice":true}
+       "unitBuyingPriceHT":"1.25"}
     ],
     "confirmed": true,
     "idempotencyKey": "delivery-example-02"
@@ -90,7 +92,7 @@ The order list and details show the number of outstanding lines in `remaining_li
 - Use `supplier_list` before creating a supplier. The `archived` filter accepts `"0"`, `"1"` or `"all"`. For a known homonym, use `allowDuplicate: true` only after user confirmation. A supplier update changes the fields supplied and leaves others untouched.
 - Check `supplier_product_list` and `product_reorder_suggest` for the chosen supplier. Review expected arrivals and existing drafts before deciding how much to order.
 - Use `purchase_order_create_draft` with `supplierID`, `leadDays`, `lines` and `idempotencyKey`. Each sale product line contains `productID`, `quantity` and the purchase price before tax in `unitPrice`. Replacing a draft requires **all** desired lines. A new draft neither transmits the order nor changes stock or product prices.
-- `purchase_order_pdf` returns the filename, media type and private Base64 PDF. `purchase_order_mark_sent` records a dispatch already made by the user outside Kash. Neither tool sends a message or charges postage.
+- On the hosted merchant connection, `purchase_order_pdf` returns a private link to the current supplier order or receipt. The merchant opens it in their own Kash session within ten minutes. Never fetch or forward it. Request a new link if the document changes. The local managed-key connection returns the filename, media type and private Base64 PDF. `purchase_order_mark_sent` records a dispatch already made by the user outside Kash. Neither tool sends a message or charges postage.
 - To abandon undelivered quantities after a partial delivery, use `purchase_order_close_remainder`. Use `purchase_order_reopen_remainder` if they become expected again. An order can only be cancelled before receipt.
 - Inspect unallocated stock and supplier lots with `purchase_stock_lot_list`. In `purchase_stock_valuation`, a missing cost is unknown. The totals cover all selected pages.
 
@@ -102,7 +104,7 @@ Use `purchase_material_list` to look up a material, then `purchase_material_get`
 - Check pending and overdue deliveries and existing drafts with `material_reorder_suggest`. Review the proposed pack count and the supplier before placing an order. Read a current offer when a suggestion is stale.
 - A draft may mix articles and materials from the same supplier. For materials pass `materialID`, the number of packs in `quantity`, the price per pack before tax in `unitPrice` and either `offerVersion` from the material or `suggestionVersion` from the reorder proposal. The proposal requires order read access. Material orders require `materials.read`. On receipt set `destination: "material"` on the correct order line. The pack size defaults to the order's pack size. Require `materials.write` for actual stock changes.
 
-For a delivery without an order, choose **one** of `stock_receive` for simple product quantities or `purchase_direct_receive` for detailed lines. Get explicit confirmation before sending the latter. Example arguments for two bags of flour and a non-stock delivery charge follow.
+For a delivery without an order, choose **one** of `stock_receive` for simple product quantities or `purchase_direct_receive` for detailed lines. Confirm the quantities before posting. The detailed tool requires `confirmed: true` on both connections. Example arguments for two bags of flour and a non-stock delivery charge follow.
 
 ```json
 {
@@ -124,7 +126,11 @@ Use `purchase_expense_list` to check the supplier name and reference before savi
 
 Read the latest expense before recording a settlement. `purchase_expense_mark_paid` records a full payment already made, without transferring money. Confirm the date and optional method first. A paid expense created in one call also requires `expenses.settle`, `paidOn` and confirmation.
 
-An authorized HTTP client can upload one private PDF, JPEG or PNG of at most 5 MiB as multipart field `file` to `POST /api/partner/v1/purchase-expense-files` for the same shop and operator. Use the resulting single-use reference as `fileRef` with `purchase_expense_attachment_add`, the latest version and explicit confirmation. Existing documents cannot be overwritten. `purchase_expense_attachment_get` returns metadata and a private reference for an authenticated download using the `X-Kash-File-Ref` header on the same expense attachment route. References expire after 15 minutes. Keep them out of URLs and logs. File bytes do not travel through MCP.
+An authorized HTTP client can upload one private PDF, JPEG or PNG of at most 5 MiB as multipart field `file` to `POST /api/partner/v1/purchase-expense-files` for the same shop and operator. Use the resulting single-use reference as `fileRef` with `purchase_expense_attachment_add`, the latest version and explicit confirmation. Existing documents cannot be overwritten.
+
+On the hosted merchant connection, `purchase_expense_attachment_get` returns a private Kash browser link valid for up to ten minutes. It follows the same sign-in rules as a supplier order PDF. The original attachment name stays in Kash.
+
+On the local managed-key connection, `purchase_expense_attachment_get` returns metadata and a private reference for an authenticated download using the `X-Kash-File-Ref` header on the same expense attachment route. References expire after 15 minutes. Keep them out of URLs and logs. File bytes do not travel through MCP.
 
 ## Recipes and production
 
@@ -147,9 +153,11 @@ Read the last version with `production_batch_get` or pass `revisionID: 0` for th
 
 Grant `purchase_orders.send` separately. For a complete order workflow also grant order read and write, supplier read and purchase cost read permissions.
 
-1. Call `purchase_order_dispatch_preview` with `{"orderID":"18","channel":"email"}` or select `postal`. Show the document, recipient, message, channel and charges. Postal delivery costs five credits. Email uses the shop's quota.
-2. After explicit approval, call `purchase_order_dispatch` with the same order and channel, the returned `data.version` as `expectedVersion`, the single-use `data.confirmation` as `confirmation`, `confirmed: true` and a unique key. Confirmations expire after 15 minutes. A draft becomes an order after acceptance.
-3. For reminders, periodically query `purchase_order_list` with `late: true` and `remindable: true`. Inspect `purchase_order_reminder_list` for prior sends and the next eligible date. Pass up to 100 distinct IDs in `orderIDs` to `purchase_reminder_preview`. Show exclusions, supplier addresses, outstanding quantities and messages. From `data.groups`, copy each approved group’s `confirmation` into `confirmations` for `purchase_reminder_send` with `confirmed: true` and a unique key. Kash sends one email per approved group. No recurring messages are scheduled.
+For hosted merchant OAuth, the merchant reviews the recipient and exact text in Kash using each private `approval_url`. Show the link only to that merchant. A null link permits no send. Approval lasts at most ten minutes on the same connection. It authorizes one submission by the assistant. Stop on refusal or expiry. Managed-key STDIO keeps the full preview and a 15-minute window.
+
+1. Call `purchase_order_dispatch_preview` with `{"orderID":"18","channel":"email"}` or select `postal`. Review the document, recipient, message, channel and charges. Postal delivery costs five credits. Email uses the shop's quota.
+2. After explicit approval, call `purchase_order_dispatch` with the same order and channel, the returned `data.version` as `expectedVersion`, the single-use `data.confirmation` as `confirmation`, `confirmed: true` and a unique key. A draft becomes an order after acceptance.
+3. For reminders, periodically query `purchase_order_list` with `late: true` and `remindable: true`. Inspect `purchase_order_reminder_list` for prior sends and the next eligible date. Pass up to 100 distinct IDs in `orderIDs` to `purchase_reminder_preview`. Show exclusions and outstanding quantities. Review each address and message separately. A batch with any missing approval is refused before dispatch. From `data.groups`, copy each approved group’s `confirmation` into `confirmations` for `purchase_reminder_send` with `confirmed: true` and a unique key. Kash sends one email per approved group. No recurring messages are scheduled.
 4. Check every entry in `data.recipients` even on HTTP 200. Pass `data.id` as `dispatchID` to `purchase_dispatch_get`. A confirmed result means transport acceptance or a TEST simulation, as indicated by `simulated`. Only rejected groups are candidates for a fresh preview and approval. For pending or unknown outcomes, stop and reconcile the recipient reference with the mailbox or provider. Never automatically retry with a new key. Replaying the same key returns current status without contacting the provider.
 
 ## Supplier CSV review

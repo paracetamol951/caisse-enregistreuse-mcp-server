@@ -43,7 +43,7 @@ function toolElementLimit(messages: unknown[], partner: boolean) {
     if (partner || messages.length !== 1) return maxToolInputElements;
     const call = messages[0] as { method?: unknown; params?: { name?: unknown } } | null;
     if (call?.method !== 'tools/call') return maxToolInputElements;
-    if (call.params?.name === 'stock_receive') return 3 + 500 * (1 + 4);
+    if (call.params?.name === 'stock_receive') return 4 + 500 * (1 + 4);
     if (call.params?.name === 'purchase_direct_receive') return 4 + 500 * (1 + 7);
     return maxToolInputElements;
 }

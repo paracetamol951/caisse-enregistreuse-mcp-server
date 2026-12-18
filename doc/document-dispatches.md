@@ -3,8 +3,8 @@
 Use merchant OAuth or managed-key STDIO. Check `shop_get_capabilities` for the shop and requested actions. Require `sales.read`, `invoices.read` and `customers.read`. An active administrator or manager must preview and submit. Only submission needs the additional `invoices.send` permission.
 
 1. Call `order_document_list` with `{"orderID":100}`. Pick an available ID. For an invoice or credit note use `pdf`, for a quote use `quote`. Order forms, delivery notes, priceless receipts and expense notes depend on the order.
-2. Call `order_dispatch_preview` with `{"order_id":100,"channel":"email","document_id":"pdf"}`. Show the user the linked customer, recipient, document type, subject, message, test mode and quota. The linked customer must allow transactional emails. No recipient overrides or copies are accepted.
-3. After explicit approval, call `order_dispatch` within ten minutes. Replace the placeholders below with values from that exact preview and save a unique key.
+2. Call `order_dispatch_preview` with `{"order_id":100,"channel":"email","document_id":"pdf"}`. Show the linked customer ID, document type, test mode and quota. On hosted OAuth, the merchant checks the recipient, subject and message using the private `approval_url` in Kash. Only give that link to the merchant. Never open or forward it. A null link means the current access cannot submit. Managed-key STDIO shows the full preview. The linked customer must allow transactional emails. No recipient overrides or copies are accepted.
+3. After explicit approval (in Kash for hosted OAuth), call `order_dispatch` within ten minutes. Replace the placeholders below with values from that exact preview and save a unique key.
 4. Call `document_dispatch_get` with `{"dispatch_id":123}` using the returned `data.id`.
 
 ```json

@@ -39,7 +39,7 @@ The following example creates a product with `product_create`.
 - Supply `name`, `price`, `vat_id` and `department_id` on creation. Use 0 for no explicit VAT or department assignment. The default `unit_id` is 53.
 - Use up to 100 characters for the name and 64 for each code. Preserve leading zeroes. An empty string clears a code. Do not include surrounding whitespace or control characters. An existing active product with the same nonempty code blocks creation.
 - Send sale prices as nonnegative decimal strings with at most nine integer digits and two decimal places. The optional `buying_price` allows four decimal places and also requires `purchase_costs.read`, `purchase_costs.write`, an eligible licence and purchase cost tracking. The receipt omits the cost amount.
-- Use `shop_hidden` for online visibility. Restore an unavailable product in Kash before changing this setting.
+- Confirm online visibility with the merchant. An active storefront may show a new product immediately unless `shop_hidden` is `true`. On update, omitting this field preserves visibility. Price changes may appear online immediately. Restore an unavailable product in Kash before changing its visibility.
 - Individual stock tracking starts disabled. Never put stock quantities in `fields`. Record supplier deliveries in [Purchases](purchases.md). Check current quantities with [inventory_balances](inventory.md#separate-current-and-expected-stock).
 
 ## Resolve options and edit a record
