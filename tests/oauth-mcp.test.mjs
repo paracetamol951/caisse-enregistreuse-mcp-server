@@ -544,6 +544,12 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.equal(tools.some(tool => /otp|\blogin\b/i.test(tool.name)), false);
         assert.equal(toolByName.account_edit.inputSchema.properties.yavinSecret, undefined);
         assert.equal(toolByName.order_create.inputSchema.properties.idUser, undefined);
+        for (const name of ['order_create', 'order_edit']) {
+            const fields = toolByName[name].outputSchema.properties;
+            assert.ok(fields.quote && fields.invoice && fields.receiptLink);
+            assert.equal(fields.paymentLink, undefined);
+            assert.equal(fields.stripePaymentLink, undefined);
+        }
         assert.deepEqual(toolByName.stock_receive.securitySchemes, [{ type: 'oauth2', scopes: ['catalog.read', 'catalog.write'] }]);
         assert.equal(toolByName.stock_receive.annotations.readOnlyHint, false);
         assert.equal(toolByName.stock_receive.annotations.destructiveHint, true);
@@ -991,6 +997,23 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
                 values: { idboutique: '31', shopID: '31', payment: '0', 'itemsList[]': '4_1__' },
             }]);
         }
+        // Simulate older worker responses, including pre-existing journal entries.
+        const quoteFields = { quote: 'https://example.test/quote', receiptLink: 'https://example.test/receipt' };
+        for (const [name, params] of [['order_create', args], ['order_edit', { orderID: 456, payment: -2 }]]) {
+            for (const replayed of [false, true]) {
+                saleReply = () => Response.json({
+                    result: 'ok', orderID: 456, ...quoteFields,
+                    paymentLink: 'https://example.test/checkout', stripePaymentLink: 'https://example.test/stripe',
+                }, { headers: { 'Idempotency-Replayed': String(replayed) } });
+                const result = (await (await toolsCall(name, { ...params, idempotencyKey: quoteKey })).json()).result;
+                const expected = { ...completed, replayed, ...quoteFields };
+                assert.deepEqual(result.structuredContent, expected);
+                assert.deepEqual(JSON.parse(result.content[0].text), expected);
+                assert.doesNotMatch(JSON.stringify(result), /paymentLink|checkout|stripe/i);
+                assert.equal(workerCalls.splice(0).length, 1);
+            }
+        }
+        saleReply = undefined;
         const inlineArgs = {
             items: [{ type: 'free', title: 'Coffee', price: '2,00' }],
             client: { firstname: 'Jane', country: 'France' },

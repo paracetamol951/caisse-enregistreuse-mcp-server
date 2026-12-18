@@ -192,4 +192,10 @@ test('STDIO forwards sale keys, exposes recovery states and guards payment amoun
     assert.equal(cancelled.structuredContent.paymentOutcome, 'no_payments_to_reverse');
     assert.deepEqual((await call('order_cancel_validated', cancellationArgs)).structuredContent,
         { ...cancelled.structuredContent, replayed: true });
+
+    const links = { paymentLink: 'https://example.test/pay', stripePaymentLink: 'https://example.test/stripe' };
+    nextReply = res => res.json({ result: 'ok', orderID: '801', ...links });
+    const quote = await call('order_create', { ...create, payment: 0, idempotencyKey: 'stdio-quote-links' });
+    assert.deepEqual(quote.structuredContent, { result: 'ok', orderID: '801', replayed: false, ...links });
+    assert.deepEqual(JSON.parse(quote.content[0].text), quote.structuredContent);
 });

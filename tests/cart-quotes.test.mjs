@@ -127,7 +127,10 @@ test('HTTP OAuth binds cart quotes to the introspected shop and catalog scope', 
     const list = (await (await request('tools/list', {}, false)).json()).result.tools;
     const tool = list.find(({ name }) => name === 'calculate_cart');
     assert.equal(tool.inputSchema.additionalProperties, false);
-    assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    assert.ok(tool.title);
+    assert.deepEqual(tool.annotations, {
+        title: tool.title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+    });
     assert.deepEqual(tool._meta.securitySchemes, [{ type: 'oauth2', scopes: ['catalog.read'] }]);
 
     const unauthorized = await call(input, false);

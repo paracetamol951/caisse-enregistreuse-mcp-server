@@ -8,7 +8,7 @@ const created = ack.extend({ ID: id });
 const sale = z.object({
     result: z.literal('ok'), orderID: id, replayed: z.boolean(), success: z.literal(true).optional(),
     articleID: id.optional(), receiptLink: z.string().optional(), invoice: z.string().optional(),
-    quote: z.string().optional(), paymentLink: z.string().optional(), stripePaymentLink: z.string().optional(),
+    quote: z.string().optional(),
 });
 const list = z.object({
     data: z.union([z.array(z.record(z.string(), z.unknown())), z.string()]),
@@ -28,7 +28,9 @@ export function checkedWorkerResult(result: CallToolResult, output: z.ZodObject,
         const text = readOnly ? 'Invalid Kash response.' : 'Unconfirmed Kash result. Check the record before retrying.';
         return { isError: true, content: [{ type: 'text', text }] };
     }
-    if (output !== ack && output !== created) return result;
+    // Rebuild both representations for merchant OAuth sales. Old workers and
+    // journal replays may still carry checkout links. STDIO uses its own path.
+    if (output !== ack && output !== created && output !== sale) return result;
     return {
         content: [{ type: 'text', text: JSON.stringify(parsed.data, null, 2) }],
         structuredContent: parsed.data,
