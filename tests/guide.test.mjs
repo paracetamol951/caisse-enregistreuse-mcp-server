@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buyerGuide } from '../build/buyer/guide.js';
@@ -109,14 +110,17 @@ test('Agent entry points are readable UTF-8 and link to available task guides', 
     pages.push(...buyerGuide(true).pages);
     for (const file of ['README.md', 'SKILL.md', 'src/prompts/index.ts', 'src/resources/spec.ts',
         'src/resources/client-guide.ts', 'src/resources/catalog-guide.ts', 'src/resources/guide.ts',
-        'src/resources/hostedMerchantGuide.ts', 'src/buyer/guide.ts', 'src/support/taskGuide.ts', 'doc/buyer-mcp.md']) {
+        'src/resources/hostedMerchantGuide.ts', 'src/buyer/guide.ts', 'src/support/taskGuide.ts', 'doc/buyer-mcp.md',
+        'doc/kash-essentiel.md', 'doc/release-catalogues.md']) {
         const content = readFileSync(file, 'utf8');
         assert.doesNotMatch(content, /[\0\uFFFD]/, file);
         for (const [, uri] of content.matchAll(/kash:\/\/guide\/([a-z-]+)/g)) {
             assert.ok(pages.some(page => page.uri === 'kash://guide/' + uri), file + ' points to missing topic ' + uri);
         }
         for (const [, path] of content.matchAll(/\]\(((?:doc\/)?[a-zA-Z-]+\.md)(?:#[^)]+)?\)/g)) {
-            assert.ok(existsSync(path), file + ' links to missing file ' + path);
+            // Markdown links are relative to the referring page. Generated tool text uses the repository root.
+            const base = file.endsWith('.md') ? dirname(file) : '.';
+            assert.ok(existsSync(resolve(base, path)), file + ' links to missing file ' + path);
         }
     }
 });
