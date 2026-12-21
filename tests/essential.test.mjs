@@ -6,6 +6,8 @@ import express from 'express';
 import { mountKashEssentialMcp, mountKashOAuthMcp } from '../build/support/kashOAuthMcp.js';
 
 const resource = 'https://mcp-essentiel.kash.click/mcp';
+const listing = 'https://chatgpt.com/oauth/Pc1EgopNpJWQ/client.json';
+const protocols = ['2025-11-25','2026-07-28'];
 const expected = {
     shop_get_capabilities: [], sales_summary: ['reports.read'], report_vat: ['reports.read'],
     report_sales_breakdown: ['reports.read'], order_list: ['sales.read'], order_get: ['sales.read'],
@@ -78,12 +80,15 @@ test('Kash Essentiel is a separate, fail-closed read-only deployment', async t =
         method:'POST', headers:{ Accept:'application/json, text/event-stream','Content-Type':'application/json',
             ...(signed ? {Authorization:'Bearer '+token} : {}), ...other },body:JSON.stringify(body),
     });
+    const list = (v, authenticated) => {
+        const modern = v === '2026-07-28';
+        const params = modern ? {_meta:{'io.modelcontextprotocol/protocolVersion':v,
+            'io.modelcontextprotocol/clientInfo':{name:'test',version:'1'},'io.modelcontextprotocol/clientCapabilities':{}}} : {};
+        return post(message('tools/list',params),authenticated,{'MCP-Protocol-Version':v,...(modern?{'Mcp-Method':'tools/list'}:{})});
+    };
     await t.test('both protocol generations list only the twelve allowed schemas',async () => {
-        for (const v of ['2025-11-25','2026-07-28']) {
-            const modern = v === '2026-07-28';
-            const params = modern ? {_meta:{'io.modelcontextprotocol/protocolVersion':v,
-                'io.modelcontextprotocol/clientInfo':{name:'test',version:'1'},'io.modelcontextprotocol/clientCapabilities':{}}} : {};
-            const response = await post(message('tools/list',params),false,{'MCP-Protocol-Version':v,...(modern?{'Mcp-Method':'tools/list'}:{})});
+        for (const v of protocols) {
+            const response = await list(v,false);
             assert.equal(response.status,200);
             const {result} = await response.json();
             assert.equal(result.nextCursor,undefined);
@@ -148,5 +153,32 @@ test('Kash Essentiel is a separate, fail-closed read-only deployment', async t =
             assert.doesNotMatch(JSON.stringify(result),/order_create|purchases|unavailable/);
         }
         assert.equal(reads,2);
+    });
+    await t.test('the exact Essentiel listing can authenticate discovery and read the authorized shop',async () => {
+        const before = reads;
+        identity = {client_id:listing};
+        for (const version of protocols) {
+            const response = await list(version,true);
+            assert.equal(response.status,200,version);
+            const { result } = await response.json();
+            assert.deepEqual(result.tools.map(x=>x.name).sort(),Object.keys(expected).sort());
+        }
+        const shop = await post(call('shop_get_capabilities'));
+        assert.equal(shop.status,200);
+        assert.equal((await shop.json()).result.structuredContent.data.shop_id,'20');
+        assert.equal(reads,before+1);
+    });
+    await t.test('the Essentiel listing does not admit other clients, audiences or extra permissions',async () => {
+        const before = reads;
+        for (identity of [
+            {client_id:'https://chatgpt.com/oauth/DEDlQ-PXVZKf/client.json'},
+            {client_id:listing+'/'},
+            {client_id:listing,aud:'https://mcp.kash.click/mcp'},
+            {client_id:listing,scope:scopes.join(' ')+' sales.write'},
+        ]) {
+            for (const version of protocols) assert.equal((await list(version,true)).status,401);
+            assert.equal((await post(call('shop_get_capabilities'))).status,401);
+        }
+        assert.equal(reads,before);
     });
 });

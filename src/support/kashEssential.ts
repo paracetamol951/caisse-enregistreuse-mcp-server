@@ -49,6 +49,7 @@ export function essentialFrenchMetadata(name: string) {
 
 export const essentialClients: ReadonlySet<string> = new Set([
     'https://chatgpt.com/oauth/client.json', 'https://claude.ai/oauth/mcp-oauth-client-metadata',
+    'https://chatgpt.com/oauth/Pc1EgopNpJWQ/client.json', // Kash Essentiel directory listing only.
 ]);
 export function essentialScope(scope: string): boolean {
     return essentialScopes.some(value => value === scope);

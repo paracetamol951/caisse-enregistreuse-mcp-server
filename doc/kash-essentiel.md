@@ -38,9 +38,13 @@ Le constructeur compile les dépendances de `src/essential.ts`, les dictionnaire
 
 ## Contrat OAuth
 
-Le client standard ChatGPT doit présenter une assertion signée. Claude conserve son parcours avec PKCE. L’autorisation requiert PKCE S256 et la ressource Essentiel explicite. Le serveur rattache un renouvellement sans ressource à l’autorisation déjà enregistrée. Il contrôle toujours le client, l’audience et la boutique. Une adresse de retour ou une identité propre à une future fiche officielle doit être validée séparément. La configuration n’emprunte ni les identifiants de la fiche commerçante principale ni ceux de Kash Nearby.
+Le serveur Essentiel accepte trois identités exactes après introspection. Le client ChatGPT privé et la fiche ChatGPT Essentiel présentent chacun une assertion signée à Kash. Claude conserve son parcours avec PKCE. L’autorisation requiert PKCE S256. Les trois droits admis restent `catalog.read`, `reports.read` et `sales.read`.
 
-Le renouvellement signé de ChatGPT conserve l’accès précédent pendant cinq secondes au plus si les droits du consentement, de l’ancien accès et du nouveau correspondent tous aux trois lectures. La durée est aussi bornée par les échéances d’origine. Ce délai peut accepter une nouvelle lecture avec l’ancien accès pendant ces quelques secondes. Il ne réactive aucun accès expiré ou révoqué. La déconnexion et la réduction des droits restent immédiates. L’ancien jeton de renouvellement est consommé immédiatement. Sa réutilisation invalide l’autorisation. Le client Claude, les partenaires et le serveur complet conservent leur rotation normale.
+La fiche Essentiel utilise `https://chatgpt.com/oauth/Pc1EgopNpJWQ/client.json` et l’adresse de retour `https://chatgpt.com/connector/oauth/Pc1EgopNpJWQ`. Le serveur OAuth PHP doit connaître cette paire et la signature doit être valide. La révision SVN 15844 inclut cette prise en charge. Si la fiche omet `resource` à l’autorisation ou à l’échange de code, Kash fixe la cible à Essentiel. Les autres clients doivent indiquer la ressource à l’autorisation. Le serveur rattache un renouvellement sans ressource à l’autorisation déjà enregistrée. Il contrôle toujours le client, l’audience et la boutique.
+
+Vérifier `tools/list` avec un accès de la fiche, puis `shop_get_capabilities` sur la boutique autorisée. La découverte publique seule ne vérifie pas cette identité. Les identités de la fiche commerçante principale et de Kash Nearby restent exclues.
+
+Le renouvellement signé du client ChatGPT privé conserve l’accès précédent pendant cinq secondes au plus si les droits du consentement, de l’ancien accès et du nouveau correspondent tous aux trois lectures. La durée est aussi bornée par les échéances d’origine. Ce délai peut accepter une nouvelle lecture avec l’ancien accès pendant ces quelques secondes. Il ne réactive aucun accès expiré ou révoqué. La déconnexion et la réduction des droits restent immédiates. L’ancien jeton de renouvellement est consommé immédiatement. Sa réutilisation invalide l’autorisation. La fiche Essentiel, Claude, les partenaires et le serveur complet conservent leur rotation normale.
 
 ## Retour arrière
 
