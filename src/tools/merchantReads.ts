@@ -148,7 +148,10 @@ function list(path: string, query: Record<string, string | number | undefined>) 
 const tools = [
     definePartnerTool('shop_get_capabilities', 'Check the selected shop and permissions',
         'Verify the connected shop, business day and currency before a write. Check available actions and reasons for missing access.',
-        [], {}, { data: shop }, () => ({ path: '/capabilities', errorMessages }), read),
+        [], {}, { data: shop }, () => ({ path: '/capabilities', errorMessages }), { ...read, essential: {
+            description: 'Check the selected shop, currency, business day and granted read permissions.',
+            output: { data: shop.omit({ siret: true, options: true, actions: true, unavailable: true, purchases: true }) },
+        } }),
     definePartnerTool('customer_list', 'Search customers',
         'Find possible duplicates before creating a customer. Combine filters, check all matching pages, then verify the customer with customer_get.',
         [customers], {
@@ -181,7 +184,7 @@ const tools = [
         ({ orderID, invoiceNumber, customerID, sellerID, productID, deliveryMethodID, paymentMethodID, cashboxID, dateBasis, ...query }) =>
             list('/orders', { ...query, id: orderID, invoice_number: invoiceNumber, customer_id: customerID, seller_id: sellerID,
                 product_id: productID, delivery_method_id: deliveryMethodID, payment_method_id: paymentMethodID,
-                cashbox_id: cashboxID, date_basis: dateBasis }), read),
+                cashbox_id: cashboxID, date_basis: dateBasis }), { ...read, essential: { omit: ['customerID', 'paymentMethodID'] } }),
     definePartnerTool('order_get', 'Read a sale and selected details',
         'Read the lifecycle and optional blocks of one order together. Request only the needed blocks. Use snapshot_version to compare the same selection.',
         [sales], {
@@ -196,7 +199,11 @@ const tools = [
                     ...(!include?.includes('documents') || !scopes.has(invoices) ? { documents: true as const } : {}),
                 }),
             }),
-        }), read),
+        }), { ...read, essential: {
+            input: { include: z.array(include.exclude(['customer', 'documents'])).min(1).max(4)
+                .refine(items => new Set(items).size === items.length).optional() },
+            output: { data: order.omit({ customer: true, documents: true }) },
+        } }),
     definePartnerTool('payment_list', 'List recorded payments',
         'Review signed payments by local payment date, including splits, change, tips and linked reversals where recorded.',
         [sales, paymentsReadScope], {

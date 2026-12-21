@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.json",
+    "release:build": "node scripts/release/build.mjs",
+    "release:check": "node scripts/release/check.mjs",
+    "release:permissions": "node --import tsx --test publication/verify-merchant-permissions.mjs",
     "start": "node build/index.js",
     "start:stdio": "node build/stdio.js",
     "start:http": "node build/index.js --http",
@@ -16,7 +19,7 @@
     "start:en": "MCP_LANG=en node build/index.js",
     "prepublishOnly": "npm run build",
     "start:buyer": "node build/buyer.js",
-    "test:buyer": "npm run build && node --test tests/buyer-isolation.test.mjs tests/buyer-directory.test.mjs tests/buyer-catalogue.test.mjs tests/buyer-oauth.test.mjs",
+    "test:buyer": "npm run build && node --test tests/buyer-isolation.test.mjs tests/buyer-directory.test.mjs tests/buyer-catalogue.test.mjs tests/buyer-oauth.test.mjs tests/buyer-nearby.test.mjs",
     "generate:manifest": "node scripts/generate-manifest.mjs"
   },
   "bin": {

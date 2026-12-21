@@ -28,6 +28,7 @@ const vat = {
     data: z.array(vatLine),
     summary: summary.extend({ totals: z.object(taxAmounts), rounding_adjustment: decimal }),
 };
+const essentialAxis = axis.exclude(['seller']);
 const saleAmounts = { gross_sales_amount: decimal, refund_amount: decimal, net_sales_amount: decimal };
 const sales = {
     data: z.array(z.object({
@@ -64,5 +65,9 @@ export const detailedReportTools = [
         }, sales, ({ from, to, cashRegisterID, axis, top, ...page }) => {
             if (!validPeriod(from, to)) return invalidPeriod;
             return { path: '/reports/sales-breakdown', query: { from, to, cash_register_id: cashRegisterID, axis, top }, page, errorMessages };
-        }, { strict: true }),
+        }, { strict: true, essential: {
+            description: 'Group net sales by product, department, channel or local hour. Check completeness and follow next_cursor for more groups.',
+            input: { axis: essentialAxis },
+            output: { ...sales, summary: sales.summary.extend({ axis: essentialAxis }) },
+        } }),
 ];

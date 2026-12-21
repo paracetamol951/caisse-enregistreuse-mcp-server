@@ -67,7 +67,7 @@ export async function readFeed(url: URL, maxBytes: number): Promise<unknown> {
 
 // One process-wide snapshot and at most one HTTP request, irrespective of searches or shop IDs.
 // PHP owns consent, hours and the long-lived cache. No stale fallback after the advertised deadline.
-export function createDirectory(base = origin, now = () => performance.now()) {
+export function createDirectory(base = origin, now = () => performance.now(), include?: (shop: Shop) => boolean) {
     const url = feedUrl('/shop-directory-feed.php', base);
     let current: Feed | undefined;
     let pending: Promise<Feed> | undefined;
@@ -80,6 +80,7 @@ export function createDirectory(base = origin, now = () => performance.now()) {
         if (!pending) {
             pending = readFeed(url, maxBytes).then(raw => {
                 const data = feed.parse(raw);
+                if (include) data.shops = data.shops.filter(include);
                 current = data;
                 expires = started + data.valid_for_ms;
                 return data;

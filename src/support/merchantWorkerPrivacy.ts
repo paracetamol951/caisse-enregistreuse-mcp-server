@@ -89,6 +89,7 @@ const paging = { partial: z.literal(true).optional(), nextCursor: z.string().opt
 function tableOutput(row: z.ZodObject) {
     return z.object({ data: z.union([z.array(row), z.string()]), ...paging });
 }
+export const essentialPendingOrders = tableOutput(tables.data_list_pending_orders.omit({ idcompteclient: true }));
 const outputs: Readonly<Record<string, z.ZodObject>> = {
     data_list_clients: tableOutput(tables.data_list_clients),
     data_list_pending_orders: tableOutput(tables.data_list_pending_orders),

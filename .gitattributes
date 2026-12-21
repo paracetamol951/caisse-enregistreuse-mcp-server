@@ -1,2 +1,11 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Preserve line endings inside JS template literals when compiling on Windows and Linux.
+*.ts text eol=lf
+*.json text eol=lf
+*.mjs text eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+scripts/release/Dockerfile text eol=lf
+scripts/release/*.ps1 text eol=lf
+LICENSE text eol=lf

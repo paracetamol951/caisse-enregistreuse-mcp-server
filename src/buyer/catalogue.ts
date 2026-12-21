@@ -23,11 +23,12 @@ const feed = z.object({
     products: z.array(product).max(5000), groups: z.record(id, group),
 }).refine(data => data.products.every(p => (!p.price || data.currency) && p.group_ids.every(key => data.groups[key]))
     && (data.currency || Object.values(data.groups).every(g => g.options.every(o => o.price_delta === null))));
-type Catalogue = z.infer<typeof feed>;
+export type Catalogue = z.infer<typeof feed>;
 
 // Only a directory-confirmed identifier can reach the fixed PHP endpoint.
 // All filters, pages and individual product lookups share the same bounded snapshot.
-export function createCatalogues(directory: Directory, base?: string, now = () => performance.now()) {
+export function createCatalogues(directory: Directory, base?: string, now = () => performance.now(),
+    select?: (data: Catalogue) => Catalogue) {
     const endpoint = feedUrl('/shop-catalog-feed.php', base);
     const cache = new Map<string, { data: Catalogue; expires: number }>();
     const pending = new Map<string, Promise<Catalogue>>();
@@ -47,8 +48,9 @@ export function createCatalogues(directory: Directory, base?: string, now = () =
         const url = new URL(endpoint);
         url.searchParams.set('shop_id', shop);
         const request = readFeed(url, 2 * 1024 * 1024).then(raw => {
-            const data = feed.parse(raw);
-            if (data.shop_id !== shop) throw new Error('Unexpected shop');
+            const parsed = feed.parse(raw);
+            if (parsed.shop_id !== shop) throw new Error('Unexpected shop');
+            const data = select ? select(parsed) : parsed;
             if (cache.size >= 16) cache.delete(cache.keys().next().value!);
             cache.set(shop, { data, expires: started + data.valid_for_ms });
             retry.delete(shop);

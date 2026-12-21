@@ -5,6 +5,8 @@
 !src/buyer.ts
 !src/buyer/directory.ts
 !src/buyer/shops.ts
+!src/buyer/nearby.ts
+!src/buyer/nearby-selection.json
 !src/buyer/guide.ts
 !src/buyer/catalogue.ts
 !src/buyer/oauth.ts

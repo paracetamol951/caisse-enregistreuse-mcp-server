@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import express from 'express';
 import { mountKashOAuthMcp } from '../src/support/kashOAuthMcp.ts';
+import { merchantToolMetadata } from '../src/support/merchantToolMetadata.ts';
+import { asyncOperationScopes } from '../src/tools/asyncOperations.ts';
+import { purchaseToolScopes } from '../src/tools/purchases.ts';
 
 // Independent review list. Any newly exposed operation needs an explicit decision
 // about its effects, even when its implementation sits behind an existing grant.
@@ -58,6 +61,278 @@ const external = names(`
 const reviewed = [...reads, ...additions, ...changes].sort();
 const exportTypes = names('sales sales_lines payments vat purchase_orders expenses catalog customers');
 const authOnly = ['shop_get_capabilities', 'purchase_capabilities'];
+
+function checkPermissionHelp(tools, lang) {
+    const byName = new Map(tools.map(tool => [tool.name, tool]));
+    const description = name => byName.get(name).description;
+    const field = (name, key) => byName.get(name).inputSchema.properties[key].description;
+    const sales = description('export_sales_async');
+    assert.match(sales, /reports\.read/);
+    assert.match(sales, /confirm=true/);
+    assert.match(sales, /idempotencyKey/);
+    assert.match(sales, lang === 'fr' ? /from inclus et to exclu/ : /from inclusive and to exclusive/);
+    assert.match(description('export_data_async'), /confirm=true/);
+    assert.match(field('export_data_async', 'parameters'), /catalog \(\{\} .*department_id\).*customers \(\{\} .*group_id.*366.*360/);
+
+    // Alternative grants are not cumulative. Compare each named choice with its runtime scope list.
+    for (const name of ['export_data_async', 'get_async_operation', 'get_async_operation_result']) {
+        const submit = name === 'export_data_async';
+        const text = submit ? description(name) : field(name, 'operationType');
+        const grants = new Map([...text.matchAll(/(\w+) → ([a-z_]+\.read(?: \+ [a-z_]+\.read)*)/g)]
+            .map(([, type, scopes]) => [type, scopes.split(' + ')]));
+        assert.deepEqual([...grants.keys()].sort(), [...exportTypes].sort());
+        for (const type of exportTypes) {
+            const args = submit ? { type } : { operationKind: 'export', operationType: type };
+            assert.deepEqual(grants.get(type), asyncOperationScopes(name, args), name + ' ' + type);
+        }
+        if (!submit) {
+            assert.match(description(name), /operationId.*operationKind.*operationType/);
+            assert.match(text, /sales .*export.*catalog .*import/);
+        }
+    }
+    assert.match(description('get_async_operation'), /succeeded.*awaiting_confirmation.*previewToken/);
+    const result = description('get_async_operation_result');
+    assert.match(result, lang === 'fr' ? /Ne jamais les ouvrir ni les transférer/ : /Never fetch or forward/);
+    assert.match(result, /nextAfter.*after/);
+    assert.match(description('prepare_customer_import'), /customers\.read.*customers\.write/);
+    assert.match(description('prepare_catalog_import'), /catalog\.read.*catalog\.write/);
+    assert.match(description('confirm_customer_import'), /apply=true.*customers\.read.*customers\.write/);
+    assert.match(description('confirm_catalog_import'), /apply=true.*catalog\.write.*templateVersion=2.*catalog\.read/);
+
+    for (const [name, lines] of [
+        ['purchase_order_create_draft', [{ materialID: 1, suggestionVersion: 'a'.repeat(64) }]],
+        ['purchase_order_replace_draft', [{ materialID: 1, suggestionVersion: 'a'.repeat(64) }]],
+        ['purchase_order_receipt_preview', [{ destination: 'material' }]],
+        ['purchase_order_receive', [{ destination: 'material' }]],
+        ['purchase_direct_receive', [{ destination: 'article' }, { destination: 'material', purchaseCost: '1' }]],
+    ]) {
+        for (const scope of purchaseToolScopes(name, { lines })) {
+            assert.ok(description(name).includes(scope), name + ' ' + scope);
+        }
+    }
+}
+
+function checkDateHelp(tools, lang) {
+    const byName = new Map(tools.map(tool => [tool.name, tool]));
+    const field = (name, key) => byName.get(name).inputSchema.properties[key].description;
+    const inclusive = ['sales_summary', 'report_vat', 'report_sales_breakdown'];
+    const mailbox = ['mailbox_list_messages', 'mailbox_list_replies'];
+    const exclusive = names(`
+        agenda_appointment_list agenda_availability customer_statement delivery_list export_sales_async
+        order_list payment_list preparation_order_list production_batch_list purchase_expense_list
+        purchase_order_list shipment_list stock_receipt_list timeline_event_growth timeline_list_events timeline_sales
+    `);
+    const ranges = tools.filter(({inputSchema: {properties: p}}) => p?.from && p.to);
+    assert.deepEqual(ranges.map(t => t.name).sort(), [...inclusive, ...exclusive, ...mailbox].sort());
+    for (const name of [...inclusive, ...exclusive, ...mailbox]) assert.match(field(name, 'from'), /inclu/i, name);
+    for (const name of inclusive) {
+        assert.match(field(name, 'to'), /inclu.*360.*from=2026-11-25.*to=2026-11-25/i, name);
+    }
+    for (const name of exclusive) assert.match(field(name, 'to'), /exclu/i, name);
+    for (const name of mailbox) {
+        assert.match(field(name, 'to'), /UTC.*inclu.*UTC.*exclu/i, name);
+        assert.match(field(name, 'from'), /YYYY-MM-DDTHH:mm:ssZ/);
+    }
+    for (const name of ['order_list', 'export_sales_async']) {
+        assert.match(field(name, 'to'), /from=2026-11-25.*to=2026-11-26/);
+    }
+    const end = field('data_list_orders', 'to_date_ISO8601');
+    assert.match(end, /exclu.*2026-11-26T00:00:00\+01:00/i);
+    assert.doesNotMatch(end, /23:59:59/);
+    assert.match(field('data_list_orders', 'from_date_ISO8601'), /inclu.*2026-11-25T00:00:00\+01:00/i);
+    assert.match(field('order_list', 'dateBasis'), /business.*created.*planned.*validated/);
+    assert.match(field('export_data_async', 'parameters'), /from inclu.*to exclu.*366.*360.*sales_lines.*payments/);
+    assert.match(byName.get('shop_get_capabilities').description, /timezone.*business_day.*opening_time/);
+    assert.match(byName.get('report_get').description, lang === 'fr' ? /veille/ : /yesterday/);
+    for (const name of ['agenda_appointment_create', 'agenda_appointment_update', 'preparation_order_list']) {
+        assert.match(field(name, name === 'preparation_order_list' ? 'from' : 'start'), /without Z|sans Z/);
+    }
+    for (const name of ['order_fulfillment_update', 'delivery_quote']) assert.match(field(name, 'scheduled_at'), /RFC 3339.*00.*UTC/);
+    for (const [name, cap] of [['agenda_availability', 42], ['agenda_appointment_list', 93], ['timeline_sales', 20]]) {
+        assert.ok(field(name, 'to').includes(String(cap)), name);
+    }
+    assert.match(field('fulfillment_availability', 'days'), /1.*7/);
+    assert.match(field('coupon_issue', 'valid_until'), /exclu/i);
+    assert.match(field('personal_voucher_issue', 'expires_on'), /inclu/i);
+    assert.match(field('receivable_list', 'dueTo'), /exclu/i);
+    assert.match(field('product_list', 'expiryTo'), /exclu/i);
+    assert.match(field('timeline_create_event', 'occurred_at'), /Unix/);
+}
+
+test('Merchant date help leaves the shared schema and Essential discovery untouched', () => {
+    const source = { name: 'sales_summary', description: 'Original', inputSchema: {
+        type: 'object', properties: { from: { type: 'string', description: 'Shared' }, to: { type: 'string' } },
+        required: ['from', 'to'],
+    } };
+    const original = structuredClone(source);
+    const hosted = merchantToolMetadata(source);
+    assert.match(hosted.inputSchema.properties.to.description, /360/);
+    assert.deepEqual(source, original);
+    assert.deepEqual(merchantToolMetadata(source, true).inputSchema, original.inputSchema);
+});
+
+function checkConfirmationHelp(tools, lang, english) {
+    const byName = new Map(tools.map(tool => [tool.name, tool]));
+    const description = name => byName.get(name).description;
+    const field = (name, key) => byName.get(name).inputSchema.properties[key].description;
+    const fr = lang === 'fr';
+    const conditional = [];
+    let mandatory = 0;
+    for (const { name, inputSchema: { properties, required = [] } } of tools) {
+        const flags = Object.keys(properties ?? {}).filter(k => /^confirm|^apply$/.test(k));
+        if (!flags.length) continue;
+        const reference = english?.get(name);
+        if (fr) assert.notEqual(description(name), reference.description, name);
+        if (flags.some(k => required.includes(k))) mandatory++;
+        else conditional.push(name);
+        for (const key of flags) {
+            const help = field(name, key);
+            assert.ok(help?.trim(), name + '.' + key);
+            if (fr) assert.notEqual(help, reference.inputSchema.properties[key].description, name + '.' + key);
+            assert.doesNotMatch(help, /this exact (operation|action|change)\b/i, name + '.' + key);
+            if (properties[key].type === 'boolean') assert.equal(properties[key].const, true, name + '.' + key);
+        }
+    }
+    assert.equal(mandatory, 54);
+    assert.deepEqual(conditional.sort(), names('client_add order_create order_edit purchase_expense_create timeline_update_event'));
+    for (const name of ['client_add', 'order_create', 'order_edit']) {
+        assert.match(field(name, 'confirmWelcomeEmail'), fr ? /automatique.*bienvenue/ : /automatic welcome/);
+        if (name !== 'client_add') assert.match(field(name, 'confirmCustomerChange'), fr ? /fusion.*idClient/ : /merge.*idClient/);
+    }
+    assert.match(field('purchase_expense_create', 'confirmed'), /payment=paid.*allowDuplicate=true/);
+    assert.match(field('purchase_expense_create', 'paidOn'), /YYYY-MM-DD/);
+    assert.match(field('timeline_update_event', 'confirmed'), /register_ids=\[\]/);
+    assert.match(field('client_delete', 'confirm'), fr ? /irréversible/ : /irreversible/);
+    for (const name of ['confirm_catalog_import', 'confirm_customer_import']) {
+        assert.match(field(name, 'apply'), /pages.*operationId.*previewToken/);
+    }
+
+    for (const name of ['order_transition', 'order_line_preparation_update', 'order_line_remove', 'order_draft_discard']) {
+        assert.ok(byName.get(name).inputSchema.required.includes('confirm_stock'));
+        assert.match(field(name, 'confirm_stock'), /stock/i);
+        assert.notEqual(field(name, 'confirm_stock'), field(name, 'confirm'));
+    }
+    assert.match(description('order_line_preparation_update'), /confirm=true.*confirm_stock=true/);
+    assert.match(field('order_transition', 'confirm_invoice'), fr ? /action=validate.*facture.*impayée/ : /action=validate.*unpaid invoice/);
+    assert.match(field('order_transition', 'cash_register_id'), fr ? /action=validate.*Omettre/ : /action=validate.*Omit/);
+    assert.match(field('order_line_remove', 'confirm'), fr ? /après retrait/ : /after removal/);
+    for (const name of ['order_payment_preview', 'order_payment_record']) {
+        assert.match(description(name), fr ? /partiel.*valide et numérote/ : /partial.*validates and numbers/);
+    }
+    assert.match(description('order_advance_record'), fr ? /non validée/ : /without validating/);
+    assert.match(field('order_return_create', 'confirm'), fr ? /Aucun remboursement bancaire/ : /No bank or terminal refund/);
+
+    for (const name of ['order_dispatch_preview', 'purchase_order_dispatch_preview', 'purchase_reminder_preview',
+        'mailbox_request_send', 'mailbox_request_reply']) {
+        assert.match(description(name), fr ? /approval_url.*sans ouvrir ni transférer/ : /approval_url.*Never open or forward/);
+        if (name.endsWith('_preview')) assert.match(description(name), fr ? /null.*consultation seule/ : /null.*review only/);
+        else assert.match(field(name, 'request_key'), fr ? /même clé/ : /same key/);
+    }
+    for (const name of ['order_dispatch', 'purchase_order_dispatch', 'purchase_reminder_send']) {
+        assert.match(field(name, name === 'order_dispatch' ? 'confirm' : 'confirmed'), fr ? /personnel.*Kash/ : /personal.*Kash/);
+        assert.match(description(name), /unknown/);
+    }
+    assert.match(description('order_dispatch'), /accepted/);
+    assert.match(field('purchase_reminder_send', 'confirmations'), fr ? /par groupe/ : /per approved supplier group/);
+}
+
+test('Merchant confirmation help preserves shared schemas and never adds new parameters', () => {
+    const source = { name: 'order_transition', inputSchema: {
+        type: 'object', properties: { confirm: { type: 'boolean', const: true, description: 'Shared' } },
+        required: ['confirm'], additionalProperties: false,
+    } };
+    const original = structuredClone(source);
+    const hosted = merchantToolMetadata(source);
+    assert.notEqual(hosted.inputSchema.properties.confirm.description, 'Shared');
+    assert.deepEqual(source, original);
+    assert.deepEqual(merchantToolMetadata(source, true).inputSchema, original.inputSchema);
+    hosted.inputSchema.properties.confirm.description = 'Shared';
+    assert.deepEqual(hosted.inputSchema, original.inputSchema);
+});
+
+// Check the choices visible in tools/list, including the spelling of IDs.
+function checkSelectionHelp(tools, lang) {
+    const byName = new Map(tools.map(tool => [tool.name, tool]));
+    const fr = lang === 'fr';
+    const description = name => byName.get(name).description;
+    const mentions = (name, ...keys) => {
+        for (const key of keys) {
+            assert.ok(Object.hasOwn(byName.get(name).inputSchema.properties, key), name + '.' + key);
+            assert.match(description(name), new RegExp('\\b' + key + '\\b'), name);
+        }
+    };
+
+    // Directory, filtered search, contact change and versioned record.
+    mentions('customer_list', 'q', 'groupID');
+    mentions('customer_get', 'customerID');
+    mentions('customer_create', 'external_id');
+    mentions('customer_update', 'customer_id', 'expected_version');
+    assert.match(description('data_list_clients'), /JSON.*CSV.*HTML.*nextCursor/);
+    assert.match(description('client_edit'), fr ? /uniquement.*téléphone/ : /only.*phone/);
+    assert.match(description('client_add'), fr ? /bienvenue/ : /welcome/);
+
+    // From invoice number to order, snapshot and documents.
+    mentions('order_list', 'invoiceNumber', 'orderID', 'dateBasis');
+    mentions('order_detail', 'order_id');
+    mentions('order_get', 'orderID', 'include');
+    assert.match(description('order_get'), /lines.*snapshot_version/);
+    assert.doesNotMatch(description('order_detail'), /snapshot_version/);
+    mentions('list_invoice_documents', 'invoice_id');
+    mentions('order_document_list', 'orderID');
+    mentions('order_document_download', 'orderID', 'documentID');
+    for (const name of ['order_document_download', 'purchase_order_pdf', 'mailbox_open_attachment']) {
+        assert.match(description(name), fr ? /10 minutes.*(?:sans ouvrir|Ne jamais ouvrir).*transférer/ : /10 minutes.*Never (?:open|fetch).*forward/);
+    }
+
+    // Price a cart, save it once, append items or set a line's final quantity.
+    assert.match(description('calculate_cart'), fr ? /ne crée.*ne réserve/ : /no order.*no stock/);
+    mentions('order_create', 'items', 'idClient');
+    mentions('order_create_json', 'external_id', 'expected_total');
+    assert.match(description('order_edit'), fr ? /ajoutent sans remplacer/ : /append.*without replacing/i);
+    assert.match(description('order_update'), /set_quantity.*snapshot_version/);
+    assert.doesNotMatch(description('order_edit'), /set_quantity|snapshot_version/);
+
+    // Sales by business day, rankings, VAT, trends and individual payments.
+    assert.match(description('sales_summary'), fr ? /chiffre d’affaires.*remboursements.*caisse/ : /turnover.*refunds.*register/);
+    mentions('report_sales_breakdown', 'axis');
+    assert.match(description('report_vat'), fr ? /TVA par taux/ : /tax by rate/);
+    assert.match(description('timeline_sales'), fr ? /cache.*semaine.*mois/ : /cached.*week.*month/);
+    assert.match(description('payment_list'), fr ? /date locale de paiement/ : /local payment date/);
+    mentions('payment_get', 'payment_id');
+
+    // Lookup, stock counts and three mutually exclusive ways to post a receipt.
+    mentions('plu_get', 'id', 'barcode', 'internalReference');
+    mentions('product_list', 'fields');
+    mentions('inventory_balances', 'atOrBelowThreshold', 'includeExpected');
+    assert.match(description('data_list_products'), /nextCursor/);
+    assert.match(description('stock_receive'), /productID/);
+    assert.match(description('purchase_direct_receive'), /packSize.*article.*material/);
+    assert.match(description('purchase_order_receive'), /orderLineID.*destination=material/);
+
+    // The mailbox, one message, its replies and attachments have different targets.
+    assert.match(description('mailbox_get'), fr ? /compteurs globaux/ : /overall message counts/);
+    mentions('mailbox_list_messages', 'box');
+    mentions('mailbox_get_message', 'id', 'box');
+    mentions('mailbox_list_replies', 'message_id');
+    mentions('mailbox_open_attachment', 'id', 'box');
+    assert.match(description('mailbox_get_message'), fr ? /état de lecture reste inchangé/ : /read flag stays unchanged/);
+
+    // Keep descriptions self-contained in both languages.
+    for (const { name, description } of tools) {
+        const references = description.split(/[^a-zA-Z0-9_]+/).filter(key => key !== name && byName.has(key));
+        assert.deepEqual(references, [], name);
+    }
+}
+
+test('Merchant selection help does not leak write or cost guidance into Essential', () => {
+    for (const name of ['order_get', 'inventory_balances', 'product_list', 'plu_get']) {
+        const source = { name, description: 'Read only', inputSchema: { type: 'object', properties: {} } };
+        assert.notEqual(merchantToolMetadata(source).description, source.description);
+        const essential = merchantToolMetadata(source, true);
+        assert.doesNotMatch(essential.description, /snapshot_version|includeExpected|purchase_costs|buying_price/);
+        assert.equal(source.description, 'Read only');
+    }
+});
 
 function checkSchema(schema, tool, input) {
     if (!schema || typeof schema !== 'object') return;
@@ -144,7 +419,19 @@ for (const version of ['2025-11-25', '2026-07-28']) {
                 body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
             });
         };
-        const { result } = await (await request()).json();
+        async function catalog(lang, english) {
+            try {
+                process.env = { ...original, MCP_LANG: lang };
+                const { result } = await (await request()).json();
+                checkPermissionHelp(result.tools, lang);
+                checkDateHelp(result.tools, lang);
+                checkConfirmationHelp(result.tools, lang, english);
+                checkSelectionHelp(result.tools, lang);
+                return result;
+            } finally { process.env = original; }
+        }
+        const result = await catalog('en');
+        await catalog('fr', new Map(result.tools.map(tool => [tool.name, tool])));
         assert.equal(result.nextCursor, undefined);
         assert.equal(reviewed.length, new Set(reviewed).size);
         assert.deepEqual(result.tools.map(t => t.name).sort(), reviewed);

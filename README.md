@@ -1,5 +1,7 @@
 # 🧾 Kash MCP Server
 
+[Rebuild and verify all five hosted catalogues](doc/release-catalogues.md) · [Kash Essentiel](doc/kash-essentiel.md)
+
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Live Demo](https://img.shields.io/badge/Demo-online-brightgreen.svg)](https://mcp.kash.click)
 [![GitHub Stars](https://img.shields.io/github/stars/paracetamol951/caisse-enregistreuse-mcp-server?style=social)](https://github.com/paracetamol951/caisse-enregistreuse-mcp-server/stargazers)
@@ -472,6 +474,7 @@ The default public listener is `http://127.0.0.1:8788/mcp/buyer`. It accepts ano
 | --- | --- |
 | `MCP_BUYER_HOST`, `MCP_BUYER_PORT` | Default to `127.0.0.1` and `8788`. Use `0.0.0.0` only within an isolated container network. |
 | `MCP_BUYER_DIRECTORY_ORIGIN` | Defaults to `https://caisse.enregistreuse.fr`. Public tools read the cached French directory and catalogs. |
+| `MCP_BUYER_NEARBY` | Default `0`. Set `1` only on a dedicated Kash Nearby instance for the [reviewed selection](doc/buyer-mcp.md#kash-nearby). It exposes only `/mcp/nearby` and local health. Keep the public proxy separate from the general buyer and OAuth routes. |
 | `MCP_BUYER_OAUTH_ENABLED` | Defaults to `0` for public access. Set to `1` for the private pilot and buyer OAuth discovery. |
 | `MCP_BUYER_OAUTH_SERVICE_TOKEN` | Dedicated service credential for the pilot. Configure only its SHA-256 hash in `KASH_CONSUMER_MCP_SERVICE_HASH` on PHP. |
 

@@ -54,11 +54,12 @@ export type PartnerOAuthOptions = {
     challenge(scopes: string[], error?: string): string;
     operationScopes?: (name: string, args: unknown) => readonly string[];
     enabledTools?: ReadonlySet<string>;
+    essential?: boolean;
 };
 type PartnerTool = {
     name: string;
     scopes: readonly string[];
-    register(server: McpServer, resolve: ResolveConnection, oauth: boolean, unavailable: string): void;
+    register(server: McpServer, resolve: ResolveConnection, oauth: boolean, unavailable: string, essential?: boolean): void;
 };
 const serviceUnavailable = 'The Kash partner service is temporarily unavailable.';
 
@@ -191,7 +192,13 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
     input: I,
     output: O,
     request: (input: z.infer<z.ZodObject<I>>, oauthIssuer?: string) => PartnerRequest | { error: string },
-    { mutation = false, strict = false, destructive, idempotent = true, openWorld = false, scopeAlternatives, oauthReplayKey = false, oauthInput, oauthOmit, oauthOutput }: {
+    { mutation = false, strict = false, destructive, idempotent = true, openWorld = false, scopeAlternatives, oauthReplayKey = false, oauthInput, oauthOmit, oauthOutput, essential }: {
+        essential?: {
+            description?: string;
+            omit?: readonly (keyof I & string)[];
+            input?: Partial<Record<keyof I, z.ZodType>>;
+            output?: z.ZodRawShape;
+        };
         oauthReplayKey?: boolean;
         oauthInput?: Partial<Record<keyof I | 'confirmed', z.ZodType>>;
         oauthOmit?: readonly (keyof I & string)[];
@@ -212,17 +219,22 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
     return {
         name,
         scopes,
-        register(server: McpServer, resolve: ResolveConnection, oauth: boolean, unavailable: string) {
+        register(server: McpServer, resolve: ResolveConnection, oauth: boolean, unavailable: string, limited = false) {
+            if (limited && mutation) throw new Error('Cannot register a mutation on Kash Essentiel');
+            const profile = limited ? essential : undefined;
             const keyed = oauth && oauthReplayKey;
-            const shape = { ...input, ...(oauth ? oauthInput : {}), ...(keyed ? { idempotency_key: partnerIdempotencyKey.min(16) } : {}) };
+            const shape = { ...input, ...(oauth ? oauthInput : {}), ...profile?.input,
+                ...(keyed ? { idempotency_key: partnerIdempotencyKey.min(16) } : {}) };
             if (oauth && oauthOmit) for (const key of oauthOmit) delete shape[key];
+            if (profile?.omit) for (const key of profile.omit) delete shape[key];
+            const responseSchema = profile?.output ? z.object(profile.output) : oauth ? hostedSchema : outputSchema;
             // A stale client must never have a different write silently accepted.
-            const inputSchema = strict || (oauth && mutation) ? z.strictObject(shape) : z.object(shape);
+            const inputSchema = limited || strict || (oauth && mutation) ? z.strictObject(shape) : z.object(shape);
             const tool = server.registerTool(name, {
                 title,
-                description,
+                description: profile?.description ?? description,
                 inputSchema: shape as z.ZodRawShape,
-                outputSchema: oauth && oauthOutput ? oauthOutput : output,
+                outputSchema: profile?.output ?? (oauth && oauthOutput ? oauthOutput : output),
                 annotations: {
                     readOnlyHint: !mutation, destructiveHint: destructive ?? mutation, idempotentHint: keyed || idempotent, openWorldHint: openWorld,
                 },
@@ -238,7 +250,7 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
                     plan.idempotencyKey = idempotency_key as string;
                     plan.captureReplay = 'notice';
                 }
-                return callPartner(connection, plan, oauth ? hostedSchema : outputSchema, unavailable);
+                return callPartner(connection, plan, responseSchema, unavailable);
             });
             tool.inputSchema = inputSchema;
         },
@@ -277,7 +289,7 @@ export function registerOAuthPartnerTools(
                 },
                 onUnauthorized: reconnect,
             };
-        }, true, unavailable);
+        }, true, unavailable, options.essential);
     }
 }
 

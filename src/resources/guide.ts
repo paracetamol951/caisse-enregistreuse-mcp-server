@@ -1,9 +1,11 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { getLang } from '../i18n/index.js';
+import { hostedMerchantGuide } from './hostedMerchantGuide.js';
 import { createTaskGuide, registerGuidePages, type GuideTopic, type TaskGuide } from '../support/taskGuide.js';
 
 // The catalog is editorial. A test compares each profile with actual tools/list responses.
 export type GuideProfile = 'merchantOAuth' | 'merchantReadOnly' | 'stdio' | 'managedStdio' | 'partner';
-type Access = 'common' | 'extended' | 'local' | 'hosted' | 'publisher';
+type Access = 'common' | 'extended' | 'local' | 'publisher';
 type Step = [access: Access, purpose: string, tools: string];
 type Topic = { id: string; title: string; steps: Step[] };
 
@@ -25,7 +27,6 @@ const topics: Topic[] = [
             ['extended', 'Search by SIRET or email, then check every plausible match', 'customer_list customer_get'],
             ['extended', 'Confirm fields and use the read version for edits. An explicit null clears the field', 'customer_create customer_update'],
             ['common', 'Check the original directory before a legacy change', 'data_list_clients'],
-            ['hosted', 'Use only name (family or company), surname (given name), phone or email for a contact. Creating one with email requires confirming the possible welcome email. For edits, set confirm=true only after approval of the shop, customer ID and exact changes', 'client_add client_edit'],
             ['local', 'Use only for an authorized contact change. Resolve ambiguous matches first', 'client_add client_edit'],
             ['common', 'Confirm the exact contact before anonymizing it. Accounting records remain', 'client_delete'],
         ],
@@ -115,7 +116,6 @@ const topics: Topic[] = [
             ['extended', 'Confirm stock effects. Only the validate action issues an invoice. Removing a line uses the remaining cart total', 'order_transition order_line_remove order_draft_discard'],
             ['common', 'Find a legacy order and verify whether it is still a draft', 'data_list_orders data_list_pending_orders order_detail'],
             ['local', 'For free or department lines use the legacy workflow. Omit payment on creation for an unpaid quote. Editing appends supplied items', 'order_create order_edit'],
-            ['hosted', 'Confirm unpaid quotes. Omit payment on creation. Edits append lines with payment -2 or 0. Use idClient for existing contacts. Inline contact details need confirmation of creation or merge and, with email, the possible welcome message', 'order_create order_edit'],
             ['local', 'Use the exact draft or line ID after confirmation', 'order_remove_draft_line order_delete_draft'],
         ],
     },
@@ -171,7 +171,6 @@ const topics: Topic[] = [
             ['extended', 'Read handoff terms. Address access requires customers.read and an eligible role. Confirm method, slot, fees and total before updating', 'order_fulfillment_get order_fulfillment_update'],
             ['extended', 'Choose a courier, verify ownership and confirm claim, release or completion. Delivery leaves payment unchanged', 'courier_list delivery_list delivery_transition'],
             ['common', 'Check delivery zones, pickup points and the original courier directory. The STDIO courier lookup needs a managed key', 'data_list_delivery_zones data_list_relay_points data_list_delivery_men'],
-            ['hosted', 'Find enabled handoff method IDs', 'data_list_delivery_methods'],
         ],
     },
     {
@@ -208,15 +207,6 @@ const topics: Topic[] = [
         ],
     },
     {
-        id: 'mailbox', title: 'Inspect the mailbox or request a reply',
-        steps: [
-            ['hosted', 'With mailbox.read, check the connected address, availability and message counts first. Use empty arguments', 'mailbox_get'],
-            ['hosted', 'Use message IDs, dates and states. Only the merchant may open private links in Kash. Never fetch, forward or log them or ask for confidential contents in chat', 'mailbox_list_messages mailbox_get_message mailbox_list_replies mailbox_open_attachment mailbox_list_folders'],
-            ['hosted', 'With mailbox.write, confirm which messages or folder IDs to change in Kash', 'mailbox_update_message mailbox_move_message mailbox_create_folder mailbox_rename_folder mailbox_delete_folder'],
-            ['hosted', 'Draft from user instructions only. The merchant checks the recipient and text in Kash before sending. Pending means awaiting approval. Check the outcome with the original arguments and request_key', 'mailbox_request_send mailbox_request_reply'],
-        ],
-    },
-    {
         id: 'application', title: 'Read the connected catalog or a consented sales summary',
         steps: [
             ['publisher', 'With catalog.read, request a small page first. Keep filters when passing pagination.next_cursor as cursor. Use product IDs and prices from the authorized shop', 'partner_list_products'],
@@ -249,7 +239,7 @@ function topicsFor(access: Access[]): GuideTopic[] {
     }));
 }
 
-function merchantGuide(label: string, access: Access[]) {
+function stdioGuide(label: string, access: Access[]) {
     const extended = access.includes('extended');
     return createTaskGuide({
         label,
@@ -262,21 +252,7 @@ function merchantGuide(label: string, access: Access[]) {
             : 'Show the connected shop and its registers without changing anything.',
         advice: [
             'Verify the shop, operator and business day. Access may depend on the requested fields and shop settings. Keep barcodes as strings and use IDs returned by this shop.',
-            ...(access.includes('hosted')
-                ? [
-                    'Save a UUID before each write that takes a key. Use idempotencyKey for client deletion and mailbox edits, idempotency_key for timeline changes. Reuse it only with identical arguments. An earlier receipt may no longer reflect current state.',
-                    'Before setting confirm=true for an export, confirm the shop, data, date range and any register filter with the merchant.',
-                    'Sales and supplier documents, expense attachments and customer exports open privately in Kash for up to 10 minutes. Give the merchant the link. Never fetch or forward it. For a multipart customer export, request each part separately. Request a fresh link if it expires.',
-                    'For sales documents, purchase orders and reminders, show the merchant each private approval_url. They review the recipient, message and charges in Kash. Never open or forward links. Only submit personally approved previews within 10 minutes. A null link allows no send.',
-                    'Review the shop and permissions in Kash. Never request credentials, personal identity document numbers or card details, including in notes.',
-                    'Shop settings, VAT rates and payment methods are read-only here. Make changes in Kash.click. You can still select existing rates and payment methods for supported operations.',
-                    'Use Kash.click for departments, department groups, variations, choices and physical inventory counts. For a product update or archive, check dependencies, confirm the exact change and use the current version.',
-                    'For receipts, review the shop, products, pack sizes, quantities and costs. For a supplier order, review its preview first. Submit confirmed=true only after approval. Costs apply only to the receipt. Change the product buying price separately with a version check.',
-                    'Request only the needed order blocks. Customer details require customers.read and document links require invoices.read. Order reads omit public and private notes. Use Kash to view or change public comments and address comments. Never copy them into other fields.',
-                    'Use the dedicated removal with the reviewed version, remaining total and stock confirmation. Discarding a draft requires separate approval of its full total. Handle unsupported drafts in Kash.',
-                    'For a full sale cancellation, check the exact invoice and finish in the Kash register. Never substitute a return or credit note for cancellation.',
-                ]
-                : ['Use the current local session. An email sign-in does not grant managed-key permissions.']),
+            'Use the current local session. An email sign-in does not grant managed-key permissions.',
             'Read the current object and review any preview. Confirm the exact change, especially stock, payment, deletion and sending.',
             'Keep the original tool, arguments and retry key when supported. After a timeout, check the first outcome. Replay only an identical idempotent request on the same connection.',
             'Check isError and the business status. Distinguish a preview, a queued request and a completed operation.',
@@ -299,9 +275,9 @@ const profiles = {
         ] }],
         help: 'mcp/#mcp-access',
     }),
-    merchantOAuth: merchantGuide('Merchant OAuth', ['common', 'extended', 'hosted']),
-    stdio: merchantGuide('Merchant STDIO', ['common', 'local']),
-    managedStdio: merchantGuide('Merchant STDIO with a managed key', ['common', 'local', 'extended']),
+    get merchantOAuth() { return hostedMerchantGuide(getLang() === 'fr' ? 'fr' : 'en'); },
+    stdio: stdioGuide('Merchant STDIO', ['common', 'local']),
+    managedStdio: stdioGuide('Merchant STDIO with a managed key', ['common', 'local', 'extended']),
     partner: createTaskGuide({
         label: 'Kash partner application',
         instructions: 'Use only application tools for the connected shop and environment. Confirm drafts before submission. The merchant controls validation and payment.',
