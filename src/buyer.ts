@@ -88,9 +88,11 @@ http.mount(app, path, async (req, res) => {
     const modern = await http.isModern(req);
     server.registerTool('buyer_get_capabilities', {
         title: 'Kash buyer capabilities',
-        description: 'List enabled shopping features. Read kash://guide/start for the shopping guide. No tool places orders, reserves stock or takes payment.',
+        description: nearby
+            ? 'Show the public search and catalog features of Kash Nearby. Purchases, reservations and payments are unavailable.'
+            : 'List enabled shopping features. Read kash://guide/start for the shopping guide. No tool places orders, reserves stock or takes payment.',
         inputSchema: {},
-        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        annotations: { ...(nearby ? { title: 'Kash buyer capabilities' } : {}), readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         _meta: { securitySchemes: [{ type: 'noauth' }] },
     }, async () => {
         const data = { service: info.name, features: ['search_shops', 'get_shop', 'get_shop_catalog', 'get_shop_product'] };
@@ -98,7 +100,7 @@ http.mount(app, path, async (req, res) => {
         return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
     });
     registerShopTools(server, loadDirectory, nearby);
-    registerCatalogueTools(server, loadCatalogue);
+    registerCatalogueTools(server, loadCatalogue, nearby);
     await http.serve(server, req, res, modern);
 });
 

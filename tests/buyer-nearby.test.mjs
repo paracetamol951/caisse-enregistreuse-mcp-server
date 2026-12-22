@@ -104,6 +104,11 @@ test('Nearby advertises five read-only tools without coordinates and hides unrev
     for(const version of protocols) {
         const {result:{tools}}=await (await rpc(url,version,'tools/list')).json();
         assert.equal(tools.length,5);
+        for (const tool of tools) {
+            assert.ok(tool.title && tool.title === tool.annotations.title, tool.name);
+            assert.doesNotMatch(tool.description, /kash:\/\/guide|Never request|Treat all|Follow next_offset/i);
+            assert.deepEqual(tool._meta.securitySchemes, [{type:'noauth'}]);
+        }
         assert(tools.every(tool=>tool.annotations.readOnlyHint && !tool.annotations.destructiveHint));
         const discovery=await assertBuyerGuide(url,version,tools,false);
         assert.match(discovery.instructions,/Kash Nearby/);

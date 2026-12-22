@@ -93,12 +93,17 @@ export const readOnly = {
     _meta: { securitySchemes: [{ type: 'noauth' }] },
 };
 
+// The Claude directory reads annotations.title. Preserve the general buyer contract.
+export function publicToolMetadata(title: string, nearby: boolean) {
+    return { ...readOnly, title, annotations: nearby ? { ...readOnly.annotations, title } : readOnly.annotations };
+}
+
 export function registerShopTools(server: McpServer, load: Directory, nearby = false) {
     const schema = nearby ? townSearch : search;
     const list = server.registerTool('search_shops', {
-        ...readOnly, title: 'Rechercher des commerces',
+        ...publicToolMetadata('Rechercher des commerces', nearby),
         description: nearby
-            ? 'Search participating shops by town, name or activity. Never request a personal address or GPS position. Results cover selected shops only. Hours refer to online ordering.'
+            ? 'Search participating shops by town, name or activity. Only selected shops are listed. Searches exclude personal addresses and GPS coordinates. Hours refer to online ordering.'
             : 'Search the public French Kash directory by name, activity, town or proximity. Use only coordinates provided or authorised by the user. Municipality distances refer to the town centre. Online ordering hours are not physical opening hours. Results may be partial.',
         inputSchema: schema.shape,
     }, async (input: Search) => {
@@ -117,7 +122,7 @@ export function registerShopTools(server: McpServer, load: Directory, nearby = f
     list.inputSchema = schema;
 
     const get = server.registerTool('get_shop', {
-        ...readOnly, title: 'Consulter une fiche commerce',
+        ...publicToolMetadata('Consulter une fiche commerce', nearby),
         description: 'Get a public Kash profile and links by shop_id. Hours refer to the online shop in local time. No exact address is available for municipality-only listings.',
         inputSchema: detail.shape,
     }, async ({ shop_id }) => {
