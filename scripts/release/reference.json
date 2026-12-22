@@ -613,13 +613,13 @@
     "2025-11-25": {
       "count": 5,
       "reads": 5,
-      "digest": "87561ae7e70958e064c24c8ec0c09fcbfeb1f9c2400538a9528170a4ed46c7a8",
+      "digest": "35de641544f099eab5b1002aec5e33917da392edebd9238aed7b89d814273da4",
       "byName": {
-        "buyer_get_capabilities": "59fd8dc1e7fea2a1e432b4e905e343339d6c97e4a24921ba62bd8e1ffba4766c",
-        "search_shops": "824299afc2277963a6629a8ddc4e7ee4ba6397020ca592ee48f67fb9fc7174c9",
-        "get_shop": "00d8aa219e6cee64b93e21fad71bf3d0d0126900776111bad126cb9d38630333",
-        "get_shop_catalog": "a5d9a7e3dfa10483fa0326db30052f1230ac6e01ea666add2e5ae58adb7ad9a5",
-        "get_shop_product": "7c6bd07b9b74f5bac8ee511b1a175c265d3425e6f01f14e5f387a4e9f88b44f5"
+        "buyer_get_capabilities": "fa47a975878a4cd66b1d1a93ab5ec774baf8d8cad2367e02cef7f68ff0caec59",
+        "search_shops": "874e3c9fc44f57e8b2a0c6de623123f59cbffc609687a12047b6247ea90c98f0",
+        "get_shop": "bfe1dcbed0128fb40335104c7af7bff84a9821186f2c7a8ac62f83f5d77b05e2",
+        "get_shop_catalog": "ef68e70fd4eeb1d52aceac2223492060da17ec36a64eb94ea07c29ca1e4e5cd7",
+        "get_shop_product": "247534ca4f71240aab95d9116ff4612cabee2328165b93ee8b969d2732aee0fd"
       },
       "server": {
         "name": "kash-nearby",
@@ -636,13 +636,13 @@
     "2026-07-28": {
       "count": 5,
       "reads": 5,
-      "digest": "0233165976be417fe50544cf59c028b9b27424341362315c601e3f07c908c985",
+      "digest": "73ec712ffe75a7aaf24d1f09ee1bb8c834a01c6190d7c98a313a38027b8df559",
       "byName": {
-        "buyer_get_capabilities": "6564b9b51c59b745de7bbecb9d4118a630688f93fee0d2cb643825c385712fe7",
-        "search_shops": "d44d895690e35cdf42f9ccd30e88593c0af1611cf91efe09fc8b612dd203b4e8",
-        "get_shop": "1d22a9c9efa23cb07491c5e69b6ea3624d0dcd643da678791c23ce0d2e47b018",
-        "get_shop_catalog": "54bced0b959f9dd76425abc7f62720884907a3ae1cda6a83b3206a8e2ddc60ec",
-        "get_shop_product": "43a2b530dc0af2105d469839b2020ae3332a683b8539341fa78decf3b1d01fa2"
+        "buyer_get_capabilities": "f8670a5a1cc1011d76888f1ada4793032b74858a6a17439d11fb5b00822052c8",
+        "search_shops": "135896c4db16c64de4ee086634e010c7b9e3261c7a44e6ba2c81d47d0744b1c1",
+        "get_shop": "28e1b9b77cb4a1179d7a61168ebd626fb7f14249e1c55f433b8dd64d0565c3cf",
+        "get_shop_catalog": "2a8d3bf94287c49144fcac3add29d70b23296a0e0aff89246176f0f8f4e62537",
+        "get_shop_product": "24770395cbbd6b8b6b9abb43fbd6f37f7bfc9eba67221399922948a13aa3bfbd"
       },
       "capabilities": "5f7916f8e80fc926d9da07e2036e9a9e37d5080bf3ceecd511fe41b4c5083244",
       "instructions": "b21cf53ccaf9a2b5e31b0ce8a2ad69f5d15bc0b340ac4f35567db59c2a5979d2",
