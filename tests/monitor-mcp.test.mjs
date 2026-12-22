@@ -23,7 +23,7 @@ const uri = 'ui://kash-essentiel/dashboard-v1.html';
 const fullUri = 'ui://kash-click/merchant-dashboard-v1.html';
 const fullViews = [...views, 'product_performance', 'sales_patterns', 'sales_summary', 'report_vat'];
 function catalog(url, generation) {
-    const full = url === merchant && generation === '17-ui+198';
+    const full = url === merchant && generation.endsWith('+198');
     const isPublic = url === nearbyUrl || url === merchant + '/buyer';
     const names = isPublic ? publicNames : url === essential ? (generation === '12' ? core : [...core, ...extra])
         : full ? [...fullViews, ...Array.from({length:198-fullViews.length},(_,n)=>'tool_'+n)]
@@ -32,7 +32,7 @@ function catalog(url, generation) {
         const scope = name === 'shop_get_capabilities' ? [] : /order/.test(name) ? ['sales.read']
             : /^(product_list|plu_get|stock_recommendations|inventory_balances)$/.test(name) ? ['catalog.read'] : ['reports.read'];
         const securitySchemes = [isPublic ? { type: 'noauth' } : { type: 'oauth2', scopes: scope }];
-        const view = full ? fullViews.includes(name) : generation.startsWith('17-ui') && views.includes(name);
+        const view = full || generation === '17-ui9+198' ? fullViews.includes(name) : generation.startsWith('17-ui') && views.includes(name);
         const resourceUri = full ? fullUri : uri;
         const ui = view ? { ui: { resourceUri, visibility: ['model'] }, 'openai/outputTemplate': resourceUri } : {};
         return { name, description: 'test', inputSchema: {}, securitySchemes, _meta: { securitySchemes, ...ui },
@@ -53,7 +53,8 @@ function simulated(generation = '12', override = () => undefined) {
             serverInfo: { name: targets.get(url) }, capabilities: { tools: {} } });
         if (m?.method === 'tools/list') return out({ tools: catalog(url, generation) });
         if (m?.method === 'resources/read' && m.params.uri === (url===merchant ? fullUri : uri)) return out({ contents: [{ uri:m.params.uri, text: '<!doctype html>',
-            mimeType: 'text/html;profile=mcp-app', _meta: { ui: { domain: new URL(url).origin,
+            mimeType: 'text/html;profile=mcp-app', _meta: { 'openai/widgetDomain': new URL(url).origin,
+                ui: { ...(generation === '17-ui9+198' ? {} : { domain: new URL(url).origin }),
                 csp: { connectDomains: [], resourceDomains: [], frameDomains: [] } } } }] });
         if (url === issuer + '/.well-known/oauth-authorization-server') return Response.json({
             issuer, token_endpoint: issuer, authorization_endpoint: issuer + '/oauth/authorize', revocation_endpoint: issuer + '/oauth/revoke',
@@ -83,11 +84,11 @@ test('availability initializes each real public route once and never follows a r
     }
 });
 test('all supported catalogue baselines cover OAuth and the exact graphical release', async () => {
-    for (const baseline of ['12', '17', '17-ui', '17-ui+198']) {
+    for (const baseline of ['12', '17', '17-ui', '17-ui+198', '17-ui9+198']) {
         const { seen, request } = simulated(baseline);
         const result = await check('catalogues', baseline, request);
         assert.equal(result.status, 'ok', JSON.stringify(result));
-        assert.equal(seen.length, baseline === '17-ui+198' ? 11 : baseline === '17-ui' ? 10 : 9);
+        assert.equal(seen.length, baseline.endsWith('+198') ? 11 : baseline === '17-ui' ? 10 : 9);
         assert.equal(seen.some(([, method]) => method === 'tools/call'), false);
         assert.equal(result.checks.find(c => c.profile === 'essential').tools, parseInt(baseline, 10));
     }
@@ -95,6 +96,28 @@ test('all supported catalogue baselines cover OAuth and the exact graphical rele
     assert.equal((await check('catalogues', '12', simulated('17').request)).status, 'failed');
     await assert.rejects(check('unknown', '12', simulated().request), /invalid_mode/);
     await assert.rejects(check('catalogues', 'auto', simulated().request), /invalid_mode/);
+});
+test('nine-view and five-view baselines distinguish the two Essentiel deployments', async () => {
+    for (const [expected, actual] of [['17-ui9+198', '17-ui+198'], ['17-ui+198', '17-ui9+198']]) {
+        const { request } = simulated(expected, (url, m, out) => {
+            if (url === essential && m?.method === 'tools/list') return out({ tools: catalog(url, actual) });
+        });
+        const result = await check('catalogues', expected, request);
+        assert.deepEqual(result.checks.filter(row => row.reason).map(row => [row.profile, row.reason]),
+            [['essential', 'widget_binding']]);
+    }
+});
+test('nine-view widgets keep the ChatGPT domain without forcing a shared Claude origin', async () => {
+    const { request } = simulated('17-ui9+198', (url, m, out) => {
+        if (m?.method !== 'resources/read') return;
+        const ui = { csp: { connectDomains: [], resourceDomains: [], frameDomains: [] } };
+        const meta = url === essential ? { ui } :
+            { ui: { ...ui, domain: new URL(url).origin }, 'openai/widgetDomain': new URL(url).origin };
+        return out({ contents: [{ uri: m.params.uri, text: '<!doctype html>', mimeType: 'text/html;profile=mcp-app', _meta: meta }] });
+    });
+    const result = await check('catalogues', '17-ui9+198', request);
+    assert.deepEqual(result.checks.filter(row => row.reason).map(row => [row.profile, row.reason]),
+        [['essential', 'widget'], ['merchant', 'widget']]);
 });
 test('wrong identity, unavailable transport and malformed responses remain isolated and sanitized', async () => {
     const { request } = simulated('12', (url, m, out) => {

@@ -1,3 +1,4 @@
+import { reportStyles, reportViews } from './dashboardReports.js';
 import { essentialWidgetStyles } from './essentialWidgetStyles.js';
 import { essentialWidgetViews } from './essentialWidgetViews.js';
 
@@ -125,4 +126,4 @@ if (window.parent !== window) {
 </script></body></html>`;
 }
 
-export const essentialWidgetHtml = dashboardHtml('Kash Essentiel');
+export const essentialWidgetHtml = dashboardHtml('Kash Essentiel', reportStyles, reportViews());

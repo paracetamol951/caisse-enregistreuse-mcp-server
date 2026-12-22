@@ -13,7 +13,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.KASH_WIDGET_PLAY
 const dest = process.argv[2];
 const merchant = process.argv.includes('--merchant');
 const template = merchant ? merchantWidgetHtml : essentialWidgetHtml;
-const reports = merchant ? merchantFixtures : fixtures;
+const reports = merchantFixtures;
 if (dest) await mkdir(dest, { recursive: true });
 const browser = await chromium.launch({ executablePath: process.env.KASH_WIDGET_CHROME || undefined, headless: true });
 try {
@@ -127,7 +127,7 @@ try {
         }
         console.log(Object.keys(reports).length,'views and local interactions passed at', width, theme);
     }
-    if (merchant) {
+    {
         const sample = structuredClone(reports.patterns);
         sample.hours = {status:'unavailable', by_local_hour:[]};
         sample.totals_match = false;
@@ -148,7 +148,14 @@ try {
         assert.match(await text(),/Non ventilé —/);assert.match(await text(),/-0,01 €/);
         const seller=structuredClone(reports.ranking);
         seller.summary.axis='seller';
-        await show(seller);assert.match(await text(),/Ventes par vendeur/);assert.doesNotMatch(await text(),/Baguette/);
+        if (merchant) {
+            await show(seller);
+            assert.match(await text(), /Ventes par vendeur/);
+        } else {
+            await send('ui/notifications/tool-result', { structuredContent: seller, content: [] });
+            await frame.getByText(/Rapport indisponible/).waitFor();
+        }
+        assert.doesNotMatch(await text(), /Baguette/);
     }
     const long = structuredClone(fixtures.timeline);
     const date = i => new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10);
@@ -207,9 +214,10 @@ try {
     await page.evaluate(data => { window.openai = { locale: 'en', toolOutput: data }; }, fixtures.overview);
     await page.setContent(template);
     await page.getByText('Daily overview').waitFor();
-    if (merchant) {
+    if (merchant || process.argv.includes('--essential')) {
         const { pathToFileURL } = await import('node:url');
-        const preview = pathToFileURL(path.resolve(process.argv[4] || '../Apercu-Kash-Commercant.html')).href;
+        const defaultName = merchant ? '../Apercu-Kash-Commercant.html' : '../Apercu-Kash-Essentiel.html';
+        const preview = pathToFileURL(path.resolve(process.argv[4] || defaultName)).href;
         await page.unroute('**/*');
         await page.route('**/*', route => {
             if (route.request().url() === preview) return route.continue();
@@ -218,6 +226,7 @@ try {
         });
         await page.setViewportSize({width:1150,height:940});
         await page.goto(preview);
+        assert.equal(await page.locator('.minor').innerText(), merchant ? 'Commerçant' : 'Essentiel');
         const child = page.frameLocator('iframe');
         await child.locator('h1').waitFor();
         const topics=page.locator('nav button');

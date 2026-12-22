@@ -27,6 +27,8 @@ const widget = 'ui://kash-essentiel/dashboard-v1.html';
 const views = new Set(['business_overview', 'sales_compare', 'timeline_sales', 'stock_recommendations', 'report_sales_breakdown']);
 const fullWidget = 'ui://kash-click/merchant-dashboard-v1.html';
 const fullViews = new Set([...views, 'sales_patterns', 'product_performance', 'report_vat', 'sales_summary']);
+const nineViews = '17-ui9+198';
+const hasFullMerchant = baseline => baseline === '17-ui+198' || baseline === nineViews;
 const publicReads = ['buyer_get_capabilities', 'search_shops', 'get_shop', 'get_shop_catalog', 'get_shop_product'];
 const legacy = '2025-11-25', modern = '2026-07-28';
 const clientInfo = { name: 'kash-availability', version: '1' };
@@ -82,7 +84,7 @@ function checkCatalog(profile, result, baseline) {
     const { tools, nextCursor } = result;
     const expected = baseline === '12' ? core : { ...core, ...analytics };
     const essential = profile === 'essential';
-    const full = baseline === '17-ui+198' && profile === 'merchant';
+    const full = hasFullMerchant(baseline) && profile === 'merchant';
     const count = essential ? Object.keys(expected).length : full ? 198 : endpoints[profile][2];
     const names = tools?.map?.(tool => tool.name);
     requireValue(Array.isArray(names) && !nextCursor && names.length === count && new Set(names).size === count, 'tool_count');
@@ -116,9 +118,10 @@ function checkCatalog(profile, result, baseline) {
                 requireValue(list?.length === 1 && list[0].type === 'oauth2'
                     && exact(list[0].scopes ?? [], expected[t.name]), 'essential_permissions');
             }
-            const graphical = baseline.startsWith('17-ui') && views.has(t.name);
+            const graphical = baseline === nineViews ? fullViews.has(t.name) : baseline.startsWith('17-ui') && views.has(t.name);
             requireValue(t._meta?.ui?.resourceUri === (graphical ? widget : undefined)
                 && t._meta?.['openai/outputTemplate'] === (graphical ? widget : undefined), 'widget_binding');
+            if (graphical) requireValue(a.readOnlyHint && !a.openWorldHint && exact(t._meta.ui.visibility, ['model']), 'widget_effects');
         }
     }
     requireValue(reads === (essential ? count : full ? 121 : endpoints[profile][3]), 'read_count');
@@ -142,12 +145,16 @@ async function checkResource(fetchImpl, url, profile) {
     if (profile === 'essential') requireValue(exact(doc.scopes_supported, scopes), 'resource_permissions');
 }
 
-async function checkWidget(fetchImpl, profile, uri) {
+async function checkWidget(fetchImpl, profile, uri, baseline) {
     const { contents } = await discovery(fetchImpl, endpoints[profile][0], 'resources/read', { uri });
     const view = contents?.[0];
     const ui = view?._meta?.ui;
+    const origin = new URL(endpoints[profile][0]).origin;
+    const domainOk = baseline === nineViews
+        ? ui && !Object.hasOwn(ui, 'domain') && view._meta['openai/widgetDomain'] === origin
+        : ui?.domain === origin;
     requireValue(contents?.length === 1 && view.uri === uri && view.mimeType === 'text/html;profile=mcp-app'
-        && /^<!doctype html>/i.test(view.text) && ui?.domain === new URL(endpoints[profile][0]).origin
+        && /^<!doctype html>/i.test(view.text) && domainOk
         && ['connectDomains', 'resourceDomains', 'frameDomains'].every(k => exact(ui.csp?.[k], [])), 'widget');
 }
 
@@ -164,7 +171,7 @@ async function measure(profile, operation, run) {
 }
 
 export async function check(mode, baseline = '12', fetchImpl = fetch) {
-    requireValue(['availability', 'catalogues'].includes(mode) && ['12', '17', '17-ui', '17-ui+198'].includes(baseline), 'invalid_mode');
+    requireValue(['availability', 'catalogues'].includes(mode) && ['12', '17', '17-ui', '17-ui+198', nineViews].includes(baseline), 'invalid_mode');
     requireValue(process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0', 'tls_disabled');
     const rows = [];
     // One bounded request at a time. Never retry a failed probe inside the same run.
@@ -185,8 +192,8 @@ export async function check(mode, baseline = '12', fetchImpl = fetch) {
     }
     if (mode === 'catalogues') {
         rows.push(await measure('oauth', 'issuer', () => checkMetadata(fetchImpl)));
-        if (baseline.startsWith('17-ui')) rows.push(await measure('essential', 'widget', () => checkWidget(fetchImpl, 'essential', widget)));
-        if (baseline === '17-ui+198') rows.push(await measure('merchant', 'widget', () => checkWidget(fetchImpl, 'merchant', fullWidget)));
+        if (baseline.startsWith('17-ui')) rows.push(await measure('essential', 'widget', () => checkWidget(fetchImpl, 'essential', widget, baseline)));
+        if (hasFullMerchant(baseline)) rows.push(await measure('merchant', 'widget', () => checkWidget(fetchImpl, 'merchant', fullWidget, baseline)));
     }
     return { checked_at: new Date().toISOString(), mode, ...(mode === 'catalogues' && { baseline }),
         status: rows.every(row => row.status === 'ok') ? 'ok' : 'failed', checks: rows };

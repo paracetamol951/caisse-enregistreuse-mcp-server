@@ -25,7 +25,9 @@ La première référence est `12`. Le profil commerçant expose 193 outils, le p
 
 Choisir explicitement le catalogue Essentiel attendu. Pour le lot 2 seul utiliser `17`. Pour les lots 2 et 3 utiliser `17-ui`. Cette dernière valeur vérifie les cinq déclarations de vue et la lecture du modèle HTML. Le contrôle ne bascule jamais automatiquement de 17 à 12. Il complète la comparaison exhaustive des contrats de livraison.
 
-En recette, la référence `17-ui+198` vérifie également les 198 outils du serveur commerçant, dont 121 lectures et neuf vues, ainsi que son modèle HTML distinct. Elle conserve les cinq vues d’Essentiel. Pour le serveur à 193 outils et Essentiel à 17 outils avec interface, garder `17-ui`. Ne changer la référence du suivi qu’au moment de la bascule correspondante. En cas de retour à la version à 193 outils, rétablir aussi `17-ui`.
+La référence `17-ui9+198` vérifie neuf vues pour chacune des deux ressources, les 17 lectures d’Essentiel et les 198 outils du complet. Les ressources indiquent leur domaine HTTPS dans `openai/widgetDomain` et ne fixent pas `ui.domain`. Cette référence ne convient qu’une fois les deux profils actualisés. Si les deux profils reviennent à leur version précédente, rétablir `17-ui+198`.
+
+La référence précédente `17-ui+198` vérifie également les 198 outils du serveur commerçant, dont 121 lectures et neuf vues, ainsi que son modèle HTML distinct. Elle conserve les cinq vues d’Essentiel. Pour le serveur à 193 outils et Essentiel à 17 outils avec interface, garder `17-ui`. Ne changer la référence du suivi qu’au moment de la bascule correspondante. En cas de retour à la version à 193 outils, rétablir aussi `17-ui`.
 
 ## Essais ponctuels
 

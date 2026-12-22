@@ -18,9 +18,9 @@ const retired = new Set([
 ]);
 export const protocols = ['2025-11-25', '2026-07-28'];
 const widgetUri = 'ui://kash-essentiel/dashboard-v1.html';
-const widgetTools = new Set(['business_overview', 'sales_compare', 'stock_recommendations', 'timeline_sales', 'report_sales_breakdown']);
+const widgetTools = new Set(['business_overview', 'sales_compare', 'stock_recommendations', 'timeline_sales', 'report_sales_breakdown',
+    'sales_patterns', 'product_performance', 'report_vat', 'sales_summary']);
 const merchantWidget = 'ui://kash-click/merchant-dashboard-v1.html';
-const merchantViews = new Set([...widgetTools, 'sales_patterns', 'product_performance', 'report_vat', 'sales_summary']);
 const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const clientInfo = { name: 'kash-release-check', version: '1.0.0' };
 export const reference = () => JSON.parse(readFileSync(new URL('./reference.json', import.meta.url), 'utf8'));
@@ -84,7 +84,7 @@ export function inspectTools(name, tools) {
             if (view) assert.deepEqual(t._meta.securitySchemes, t.securitySchemes, t.name + ' widget access');
         }
         if (name === 'merchant') {
-            const view = merchantViews.has(t.name);
+            const view = widgetTools.has(t.name);
             assert.deepEqual(t._meta?.ui, view ? { resourceUri: merchantWidget, visibility: ['model'] } : undefined, t.name);
             assert.equal(t._meta?.['openai/outputTemplate'], view ? merchantWidget : undefined, t.name);
             if (view) assert(t.annotations.readOnlyHint && !t.annotations.openWorldHint, t.name);
@@ -94,7 +94,7 @@ export function inspectTools(name, tools) {
     if (name === 'essential') {
         for (const tool of widgetTools) assert(Object.hasOwn(byName, tool), 'Missing widget tool ' + tool);
     }
-    if (name === 'merchant') for (const t of merchantViews) assert(Object.hasOwn(byName,t),t);
+    if (name === 'merchant') for (const t of widgetTools) assert(Object.hasOwn(byName,t),t);
     assert.equal(tools.length, count, name + ' count');
     assert.equal(read, reads, name + ' reads');
     return { count, reads, digest: sha(tools), byName };
@@ -112,7 +112,7 @@ async function inspectWidget(rpc, pages, profile, widgetUri) {
     assert.match(widget.text, /^<!doctype html>/i);
     assert.deepEqual(widget._meta, page._meta);
     const domain = new URL(profiles[profile].url).origin;
-    assert.deepEqual(widget._meta.ui, { domain, prefersBorder: true,
+    assert.deepEqual(widget._meta.ui, { prefersBorder: true,
         csp: { connectDomains: [], resourceDomains: [], frameDomains: [] } });
     assert.equal(widget._meta['openai/widgetDomain'], domain);
     assert.deepEqual(widget._meta['openai/widgetCSP'], { connect_domains: [], resource_domains: [], frame_domains: [] });

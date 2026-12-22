@@ -60,9 +60,9 @@ Les analyses lisent uniquement les routes déjà disponibles, avec le même cons
 - Les compteurs de stock portent sur la page courante. Poursuivre avec `pagination.next_cursor` et les mêmes filtres, même si aucune alerte n’apparaît sur la page. Pour connaître les références sans suivi, omettre `alerts_only`.
 - Pour les tendances, vérifier séparément `weekdays.status` et `hours.status`. Un classement incomplet est suspendu. Les bases comptables et les arrondis des rapports peuvent différer. Signaler `totals_match=false` sans additionner les deux résultats.
 
-## Affichages interactifs dans ChatGPT
+## Affichages interactifs dans les clients MCP Apps
 
-Le lot 3 associe cinq des dix-sept lectures à une même vue MCP Apps. Le client qui prend en charge les composants peut afficher les données sous forme de graphique ou de tableau. Les autres clients conservent le texte et les résultats structurés de chaque lecture.
+Neuf des dix-sept lectures partagent un composant MCP Apps. Les huit autres restent textuelles. Le client qui prend en charge les composants peut afficher les données sous forme de graphique ou de tableau. Les autres clients conservent le texte et les résultats structurés de chaque lecture.
 
 | Exemple de demande | Outil | Interaction |
 | --- | --- | --- |
@@ -71,12 +71,20 @@ Le lot 3 associe cinq des dix-sept lectures à une même vue MCP Apps. Le client
 | Trace mes ventes nettes du 9 au 22 novembre inclus. | `timeline_sales` avec `to=2026-11-23` | Sélectionner une barre au toucher, avec les flèches ou au clavier. Le tableau donne les montants par période. |
 | Affiche mes cinq meilleures ventes en chiffre d’affaires net. | `report_sales_breakdown` avec `axis=product` et `top=5` | Consulter les montants puis afficher les quantités. Le tri du rapport est conservé. |
 | Quels articles sont en rupture ou au seuil ? | `stock_recommendations` | Filtrer par état. Les écarts au seuil s’expriment dans l’unité de chaque produit. |
+| Quels produits ont le plus progressé entre les deux semaines ? | `product_performance` | Passer de la variation aux valeurs des deux périodes. |
+| À quelle heure vend-on le plus ? | `sales_patterns` | Afficher les jours ou les heures, puis les montants ou le nombre de commandes. |
+| Distingue mes ventes et mes règlements. | `sales_summary` | Parcourir les montants par jour, par caisse et par mode de paiement. |
+| Quelle TVA a été collectée par taux ? | `report_vat` | Lire le tableau par taux et les totaux HT, TVA et TTC. |
 
 Les contrôles portent sur les données du résultat affiché. La pagination du composant parcourt les lignes reçues. Si le rapport indique d’autres pages, il faut demander la suite de la consultation dans la conversation. Le graphique conserve la même échelle sur toutes ses pages et montre au plus 28 barres par page. Les journées absentes restent distinctes des zéros. Un écart de durée entre deux périodes privilégie la comparaison par jour. Pour les stocks, un tiret indique une valeur indisponible.
 
 ### Intégration et confidentialité
 
 La ressource statique `ui://kash-essentiel/dashboard-v1.html` est servie par `resources/read` sur la route MCP existante, avec le type `text/html;profile=mcp-app`. L’URI exacte est publique et son contenu est identique pour toutes les boutiques. Les résultats restent protégés par OAuth. Le composant reçoit `structuredContent` après la lecture et ne demande jamais de jeton. Il ne fait aucun appel réseau, ne conserve rien dans le navigateur et n’ouvre aucune action sur la caisse. Les libellés de produits sont insérés comme texte. Le thème et la langue suivent l’hôte en français et en anglais.
+
+La vue par vendeur reste réservée au connecteur commerçant complet. Aucune des neuf vues ne demande de droit supplémentaire.
+
+Le composant ne partage aucun stockage entre conversations. Le serveur laisse donc [Claude choisir son origine isolée](https://claude.com/docs/connectors/building/mcp-apps/troubleshooting) en omettant `_meta.ui.domain`. Il indique le domaine HTTPS de chaque service dans `_meta["openai/widgetDomain"]`, [accepté par ChatGPT](https://developers.openai.com/plugins/build/chatgpt-ui). Les listes de domaines autorisés restent vides.
 
 Le standard [MCP Apps dans ChatGPT](https://developers.openai.com/plugins/build/chatgpt-ui) utilise `_meta.ui.resourceUri` et les messages `ui/*`. Le modèle HTML est incorporé au serveur Node.js. Conserver une URI versionnée et changer de version lors d’une évolution incompatible du composant. Aucun chemin HTTP supplémentaire n’est nécessaire au proxy.
 
@@ -86,7 +94,9 @@ Après `npm run build`, lancer `node --import tsx --test tests/essential-widget-
 
 Le contrôle visuel facultatif utilise Playwright et Chromium installés séparément. Si nécessaire, indiquer le chemin du module Playwright dans `KASH_WIDGET_PLAYWRIGHT` et celui de l’exécutable Chrome dans `KASH_WIDGET_CHROME`. La commande `node scripts/check-essential-widget.mjs` simule l’hôte MCP Apps dans une iframe isolée à partir d’une boulangerie fictive. Un chemin de dossier en argument enregistre les captures. Aucune connexion à ChatGPT ou à Kash n’est utilisée.
 
-Une fois la version déployée et la découverte actualisée dans ChatGPT, vérifier l’identité de la boutique de démonstration, lancer les cinq demandes, contrôler les montants et tester les interactions. Confirmer aussi la présence du texte pour un client sans interface graphique.
+Pour générer un aperçu autonome sans données de boutique, utiliser `node scripts/preview-merchant.mjs ../Apercu-Kash-Essentiel.html --essential`. La commande `node scripts/check-essential-widget.mjs ../captures --essential ../Apercu-Kash-Essentiel.html` contrôle également cet aperçu.
+
+Après déploiement et actualisation de la découverte, vérifier dans ChatGPT et Claude l’identité de la boutique de démonstration et ses trois lectures. Lancer les neuf demandes séparément, contrôler les montants et tester les interactions dans les cartes elles-mêmes. Confirmer aussi la présence du texte pour un client sans interface graphique.
 
 ## Supervision et tests de non-régression
 
