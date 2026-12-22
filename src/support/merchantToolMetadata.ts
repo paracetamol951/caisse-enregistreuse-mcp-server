@@ -1,6 +1,7 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { getLang } from '../i18n/index.js';
-import { essentialToolMetadata } from './kashEssential.js';
+import { merchantFrenchTitles, merchantFrenchDescriptions } from './merchantFrench.js';
+import { essentialRegisterAlias, essentialToolMetadata } from './kashEssential.js';
 import { merchantConfirmationFields } from './merchantConfirmationHelp.js';
 import { merchantDateHelp } from './merchantDateHelp.js';
 
@@ -11,6 +12,7 @@ export const exportPermissions = 'sales → reports.read, sales_lines → sales.
 // dependencies, confirmations and side effects explicit without routing calls
 // to other tools. The task guide documents how the operations fit together.
 const descriptions: Readonly<Record<string, string>> = {
+    timeline_get_range: 'Timeline bounds include history_from and exclude history_to. The today field is the current business day in the connected shop.',
     data_list_products: "Browse the unfiltered product list with prices, barcodes, departments, stock, effective thresholds and their sources. Buying prices depend on shop settings. Continue with nextCursor.",
     account_show_infos: "Read the connected shop’s settings, including receipt options, tax and delivery details and enabled features. Invoice prerequisites include shopName, adressline1 and companyRegistrationNum. Change shop settings in Kash.click.",
     client_add: "Add a basic contact using only name, email or phone after checking for duplicates. With email, confirm the address and possible automatic welcome email first. Use Kash for mandatory billing details.",
@@ -50,7 +52,7 @@ const descriptions: Readonly<Record<string, string>> = {
     agenda_appointment_create: "Reserve an available appointment after confirmation of local time, staff, customer, services and calculated total. Creates an unpaid quote.",
     agenda_appointment_transition: "Confirm the current appointment status and exact action. Cancellation or absence releases the slot. Stock and deposit stay unchanged. Check planned messages in the receipt.",
     customer_list: "Search for a customer or duplicates by name (q), email, phone, SIRET, barcode or groupID. All supplied filters must match. Review every page and resolve ambiguous matches before creating a record.",
-    order_list: "Search current and archived orders by invoiceNumber, orderID, customer, product, payment or settlement. Use dateBasis for business, creation, planned or validation dates. Use the resulting order ID for details.",
+    order_list: "Search current and archived orders by invoiceNumber, orderID, customer, product, payment or settlement. Use dateBasis for business, creation, planned or validation dates. Invoice numbers differ from order IDs. The status=validated filter selects validated sales. The end date is exclusive.",
     order_document_list: "For one orderID, find available commercial documents, their document IDs and the current order version before requesting a PDF link.",
     order_document_download: "Get a private Kash PDF link for one orderID and documentID using the current version. The pdf ID identifies an invoice or credit note. Show the link only to the merchant for up to 10 minutes. Never fetch or forward it.",
     order_transition: "Confirm the current total and action (confirm=true) and stock effects (confirm_stock=true). Only action=validate issues a numbered unpaid invoice and requires confirm_invoice=true and cash_register_id. No payment is recorded.",
@@ -83,9 +85,9 @@ const descriptions: Readonly<Record<string, string>> = {
     order_get: "Read order history by orderID, distinct from the invoice number. Select only needed sections with include. For draft edits request only the lines section and use the resulting snapshot_version. Customer and document sections require customers.read and invoices.read respectively.",
     calculate_cart: "Price catalog lines, packs or menus before saving. Review gross total, taxes, rules and fees for the customer, register and zone. This simulation creates no order and reserves no stock.",
     sales_summary: "For turnover, use gross sales, refunds, net sales and counts by business day or register. Includes amounts applied by payment method. Dates are inclusive. Amounts are decimal strings in the reported currency.",
-    report_sales_breakdown: "For rankings or sales mix, group net sales by product, department, seller, channel or local hour with axis. The seller axis requires settings.read. Business dates are inclusive. Totals cover all groups. Check completeness and follow next_cursor.",
+    report_sales_breakdown: "For rankings or sales mix, group net sales by product, department, seller, channel or local hour with axis. The seller axis requires settings.read. Business dates are inclusive. Totals cover all groups. The summary.complete flag indicates coverage. Pages continue via next_cursor. For products, key identifies the item and product_name is its current name when available with catalog.read.",
     report_vat: "For tax by rate, read signed VAT and taxable bases for inclusive business dates. Check summary.complete, unallocated rows and rounding before interpreting historical totals.",
-    timeline_sales: "For a trend over time, read cached net sales by business day, week or month. The interval is automatic. A missing value (null) differs from a calculated zero.",
+    timeline_sales: "For a trend over time, read cached net sales by business day, week or month. The interval is automatic. The end date is exclusive. The covered_days and days fields indicate coverage. A null amount is missing and differs from zero.",
     payment_list: "Find individual payments by local payment date, orderID, customer, method or register. Includes signed amounts, splits, change, tips and linked reversals where recorded. Payment dates can differ from sale dates.",
     receivable_list: "Find invoices still due across the shop or for one customer. Filter by due date or overdue status. Amounts reflect payments and applied credit. Check the due-date basis before a reminder.",
     customer_statement: "Explain one customer’s balance from invoices and payments over a local date range. Check summary.complete and unreconciled entries before a reminder. Current store credit is separate.",
@@ -96,9 +98,9 @@ const descriptions: Readonly<Record<string, string>> = {
     mailbox_get_message: "For one message id and box, get its status, attachment IDs and a private reading link for the merchant. Never open or forward the link. The read flag stays unchanged.",
     mailbox_list_replies: "Trace outgoing reply attempts for one received message using message_id, including failed attempts. This history sends nothing.",
     mailbox_open_attachment: "Use the attachment id and box to give the merchant a private download link valid in their Kash session for up to 10 minutes. Keep message and attachment IDs distinct. Never open or forward the link.",
-    plu_get: "Look up one product with exactly one of id, barcode or internalReference. Keep leading zeros. Resolve ambiguous codes by ID. Stock is null if tracking is disabled and -1 for an untracked product. Buying price depends on access, settings and licence.",
-    product_list: "Search the catalog by name, code, supplier, department, stock or expiry. Select fields for each match. The product ID is always included. Selecting buying_price requires purchase_costs.read.",
-    inventory_balances: "Check current stock, tracking, alerts and balance versions. Use atOrBelowThreshold=true for low stock. With active restocking and purchase_orders.read, includeExpected=true shows incoming quantities separately.",
+    plu_get: "Look up one product with exactly one of id, barcode or internalReference. Keep leading zeros. Resolve ambiguous codes by ID. The stock_state field distinguishes a stockout from disabled tracking (null) or an untracked item (-1). Buying price depends on access, settings and licence.",
+    product_list: "Search the catalog by name, code, supplier, department, stock or expiry. Select fields for each match. The product ID is always included. The stock_state field explains stock_quantity. Selecting buying_price requires purchase_costs.read.",
+    inventory_balances: "Check current stock, tracking, alerts and balance versions. The atOrBelowThreshold=true filter includes stock at or below threshold. With tracked=false the quantity is unknown. With active restocking and purchase_orders.read, includeExpected=true shows incoming quantities separately.",
     product_dependencies: "Check one product’s active uses, archive eligibility and current version before editing or withdrawing it. Some reasons require additional permissions.",
     courier_list: "Find courier IDs and shop membership status for assigning deliveries.",
     data_list_cashboxes: "Find physical or virtual shop registers and their status before choosing a register for a sale or payment.",
@@ -194,13 +196,13 @@ const french: Readonly<Record<string, string>> = {
     purchase_expense_create: "Enregistrer une dépense sans mouvement de stock. Par défaut, elle reste à payer. Exiger confirmed=true pour payment=paid (avec expenses.settle et paidOn) ou allowDuplicate=true après vérification du doublon. Aucun transfert de fonds.",
     customer_list: "Rechercher un client ou un doublon par nom (q), e-mail, téléphone, SIRET, code-barres ou groupID. Les filtres se cumulent. Vérifier toutes les pages et lever les ambiguïtés avant toute création.",
     customer_get: "Lire une fiche par customerID, avec les adresses de facturation et de livraison et la version à utiliser pour une modification. Un champ masqué peut être renseigné. Le laisser intact.",
-    order_list: "Rechercher dans les commandes actuelles et archivées par invoiceNumber, orderID, client, article, paiement ou solde. Choisir avec dateBasis la date commerciale, de création, prévue ou de validation. Utiliser l’identifiant de commande pour le détail.",
+    order_list: "Rechercher dans les commandes actuelles et archivées par invoiceNumber, orderID, client, article, paiement ou solde. Choisir avec dateBasis la date commerciale, de création, prévue ou de validation. Le numéro de facture est distinct de la référence de commande. Avec status=validated, seules les ventes validées sont incluses. Fin exclue.",
     order_get: "Lire l’historique par orderID, distinct du numéro de facture. Limiter include aux sections utiles. Pour modifier un brouillon, demander uniquement la section lines et reprendre snapshot_version. Les sections client et documents exigent respectivement customers.read et invoices.read.",
     calculate_cart: "Chiffrer des articles, lots ou menus avant enregistrement. Vérifier le total TTC, les taxes, les règles et les frais selon le client, la caisse et la zone. La simulation ne crée aucune commande et ne réserve aucun stock.",
     sales_summary: "Pour le chiffre d’affaires, consulter ventes brutes, remboursements, ventes nettes et nombres d’opérations par journée commerciale ou caisse. Inclut les montants affectés par moyen de paiement. Dates incluses. Montants en chaînes décimales dans la devise indiquée.",
-    report_sales_breakdown: "Pour un classement ou une répartition, ventiler les ventes nettes par article, rayon, vendeur, canal ou heure locale avec axis. L’axe vendeur exige settings.read. Dates commerciales incluses. Totaux sur tous les groupes. Vérifier que le rapport est complet et suivre next_cursor.",
+    report_sales_breakdown: "Pour un classement ou une répartition, ventiler les ventes nettes par article, rayon, vendeur, canal ou heure locale avec axis. L’axe vendeur exige settings.read. Dates commerciales incluses. Totaux sur tous les groupes. Le champ summary.complete indique la couverture, next_cursor la suite. Pour un article, key est l’identifiant et product_name son nom actuel si disponible avec catalog.read.",
     report_vat: "Pour la TVA par taux, consulter les bases et taxes signées entre deux dates commerciales incluses. Vérifier summary.complete, les lignes non ventilées et les écarts d’arrondi avant d’interpréter l’historique.",
-    timeline_sales: "Pour suivre une tendance, consulter les ventes nettes en cache par journée commerciale, semaine ou mois. Le pas est automatique. Une donnée absente (null) se distingue d’un zéro calculé.",
+    timeline_sales: "Pour suivre une tendance, consulter les ventes nettes en cache par journée commerciale, semaine ou mois. Le pas est automatique. Fin exclue. Les champs covered_days et days indiquent la couverture. Un montant null est inconnu, distinct de zéro.",
     payment_list: "Retrouver les règlements par date locale de paiement, orderID, client, moyen ou caisse. Inclut montants signés, paiements fractionnés, monnaie rendue, pourboires et annulations liées si disponibles. La date de paiement peut différer de celle de la vente.",
     payment_get: "Examiner un règlement identifié par payment_id, la vente associée, l’affectation du montant, la référence masquée et toute annulation liée.",
     receivable_list: "Lister les factures restant à payer pour la boutique ou un client. Filtrer par échéance ou retard. Les montants tiennent compte des paiements et crédits imputés. Vérifier le calcul de l’échéance avant une relance.",
@@ -214,10 +216,10 @@ const french: Readonly<Record<string, string>> = {
     mailbox_get_message: "Avec l’identifiant id et la boîte box d’un message, obtenir son état, les identifiants de pièces jointes et un lien de lecture privé pour le commerçant. Ne jamais ouvrir ni transférer le lien. L’état de lecture reste inchangé.",
     mailbox_list_replies: "Retrouver les tentatives de réponse à un message reçu par message_id, y compris les échecs. Cette consultation ne déclenche aucun envoi.",
     mailbox_open_attachment: "Utiliser l’identifiant id de la pièce jointe et la boîte box pour obtenir un lien privé valable au plus 10 minutes dans la session Kash du commerçant. Distinguer cet identifiant de celui du message. Ne jamais ouvrir ni transférer le lien.",
-    plu_get: "Retrouver un seul article avec un seul critère parmi id, barcode et internalReference. Garder les zéros initiaux. En cas d’ambiguïté, utiliser l’identifiant. Stock à null si le suivi est désactivé et à -1 pour un article non suivi. Prix d’achat selon droits, réglages et licence.",
-    product_list: "Rechercher des articles par nom, code, fournisseur, rayon, stock ou péremption. Choisir les champs avec fields. L’identifiant est toujours inclus. Sélectionner buying_price exige purchase_costs.read.",
+    plu_get: "Retrouver un seul article avec un seul critère parmi id, barcode et internalReference. Garder les zéros initiaux. En cas d’ambiguïté, utiliser l’identifiant. Le champ stock_state distingue une rupture du stock non suivi (null ou -1). Prix d’achat selon droits, réglages et licence.",
+    product_list: "Rechercher des articles par nom, code, fournisseur, rayon, stock ou péremption. Choisir les champs avec fields. L’identifiant est toujours inclus. Le suivi de stock_quantity est précisé par stock_state. Le champ buying_price exige purchase_costs.read.",
     data_list_products: "Parcourir la liste des articles sans filtre, avec prix, codes-barres, rayons, stocks, seuils effectifs et origine des seuils. Les prix d’achat dépendent des réglages de la boutique. Poursuivre avec nextCursor.",
-    inventory_balances: "Consulter les quantités en stock, le suivi, les alertes et les versions. Utiliser atOrBelowThreshold=true pour les stocks au seuil ou en dessous. Avec le réassort actif et purchase_orders.read, includeExpected=true indique séparément les quantités attendues.",
+    inventory_balances: "Consulter les quantités en stock, le suivi, les alertes et les versions. Le filtre atOrBelowThreshold=true inclut les articles au seuil et en dessous. Avec tracked=false, la quantité est inconnue. Avec le réassort actif et purchase_orders.read, includeExpected=true indique séparément les quantités attendues.",
     product_dependencies: "Vérifier les utilisations en cours, la possibilité d’archivage et la version actuelle d’un article avant modification ou retrait. Certains motifs exigent des droits supplémentaires.",
     courier_list: "Retrouver les identifiants des livreurs et leur statut dans la boutique pour affecter une livraison.",
     data_list_cashboxes: "Consulter les identifiants et états des caisses physiques ou virtuelles de la boutique pour choisir une caisse de vente ou de règlement.",
@@ -270,13 +272,45 @@ function merchantInputSchema({ name, inputSchema }: Tool, fr: boolean, fields?: 
     return { ...inputSchema, properties };
 }
 
+// Shared names do not imply shared permissions. Start from the full input schema
+// and only enrich field help. In particular keep seller, costs, client and document scopes.
+function merchantFields(tool: Tool, fr: boolean, dates?: Record<string, string>) {
+    const { name, inputSchema } = tool;
+    const fields = { ...dates };
+    if (['business_overview','sales_compare','product_performance','sales_patterns'].includes(name)) {
+        Object.assign(fields, merchantDateHelp('sales_summary', fr)?.fields);
+    }
+    const alias = essentialRegisterAlias(name);
+    if (alias || name === 'sales_summary') {
+        fields.cash_register_id = fr ? 'Caisse sélectionnée. Sans filtre, toutes les caisses. −9 pour la boutique en ligne, −99 pour le service web.'
+            : 'Register filter. Defaults to all registers. −9 for the webshop, −99 for the web service.';
+        if (alias) fields[alias] = fr ? 'Ancien nom du filtre cash_register_id. Deux identifiants différents sont refusés.'
+            : 'Legacy name for cash_register_id. Conflicting register IDs are rejected.';
+    }
+    if (name === 'inventory_balances' || name === 'product_list') {
+        fields.stockStatus = fr ? 'untracked sans suivi, out en rupture, low sous le seuil avec quantité positive, ok au seuil ou au-dessus.'
+            : 'untracked for no tracking, out for stockouts, low for positive stock below threshold, ok at or above threshold.';
+    }
+    if (name === 'report_sales_breakdown') {
+        fields.top = fr ? 'Classement par ventes nettes. Sans top, toutes les pages sont disponibles pour un classement par quantité.'
+            : 'Ranking by net sales. Without top all pages are available for a quantity ranking.';
+    }
+    if (['order_list','product_list','inventory_balances','report_sales_breakdown'].includes(name) && inputSchema.properties?.cursor) {
+        fields.cursor = fr ? 'Valeur de pagination.next_cursor pour les mêmes filtres. Un curseur null marque la fin.'
+            : 'Value of pagination.next_cursor with the same filters. A null cursor marks the end.';
+    }
+    return Object.keys(fields).length ? fields : undefined;
+}
+
 export function merchantToolMetadata(tool: Tool, essential = false): Tool {
     const fr = getLang() === 'fr';
     if (essential) return essentialToolMetadata(tool, fr);
     const dates = merchantDateHelp(tool.name, fr);
-    const description = dates?.description ?? (fr ? french[tool.name] : undefined) ?? descriptions[tool.name] ?? tool.description;
+    const title = fr ? merchantFrenchTitles[tool.name] ?? tool.title : tool.title;
+    const translated = fr ? merchantFrenchDescriptions[tool.name] ?? french[tool.name] : undefined;
+    const description = dates?.description ?? translated ?? descriptions[tool.name] ?? tool.description;
     return {
-        ...tool, description, inputSchema: merchantInputSchema(tool, fr, dates?.fields),
-        annotations: { ...tool.annotations, title: tool.annotations?.title ?? tool.title },
+        ...tool, title, description, inputSchema: merchantInputSchema(tool, fr, merchantFields(tool, fr, dates?.fields)),
+        annotations: { ...tool.annotations, title: title ?? tool.annotations?.title },
     };
 }

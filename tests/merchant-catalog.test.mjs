@@ -11,6 +11,7 @@ import { purchaseToolScopes } from '../src/tools/purchases.ts';
 // about its effects, even when its implementation sits behind an existing grant.
 const names = text => text.trim().split(/\s+/);
 const reads = names(`
+    business_overview sales_compare product_performance sales_patterns stock_recommendations
     account_show_infos agenda_appointment_get agenda_appointment_list agenda_availability agenda_service_list
     agenda_staff_list calculate_cart coupon_check courier_list customer_get customer_list customer_statement
     data_list_cashboxes data_list_clients data_list_delivery_men data_list_delivery_methods data_list_delivery_zones
@@ -115,7 +116,7 @@ function checkPermissionHelp(tools, lang) {
 function checkDateHelp(tools, lang) {
     const byName = new Map(tools.map(tool => [tool.name, tool]));
     const field = (name, key) => byName.get(name).inputSchema.properties[key].description;
-    const inclusive = ['sales_summary', 'report_vat', 'report_sales_breakdown'];
+    const inclusive = ['sales_summary', 'report_vat', 'report_sales_breakdown', 'business_overview', 'sales_compare', 'product_performance', 'sales_patterns'];
     const mailbox = ['mailbox_list_messages', 'mailbox_list_replies'];
     const exclusive = names(`
         agenda_appointment_list agenda_availability customer_statement delivery_list export_sales_async
@@ -361,10 +362,13 @@ function checkTool(t) {
     checkSchema(input, name, true);
     checkSchema(output, name, false);
     if (['order_list', 'timeline_sales', 'report_vat', 'report_sales_breakdown'].includes(name)) {
-        assert.equal(input.properties.cash_register_id, undefined, name);
+        const legacy = ({order_list:'cashboxID',timeline_sales:'cashbox_id'})[name] ?? 'cashRegisterID';
+        const shape = ({description,...other})=>other;
+        assert.deepEqual(shape(input.properties.cash_register_id),shape(input.properties[legacy]),name);
+        assert.match(input.properties[legacy].description,/cash_register_id/);
     }
     if (['product_list', 'plu_get', 'report_sales_breakdown'].includes(name)) {
-        assert.doesNotMatch(JSON.stringify(output), /"stock_state"|"product_name"/, name);
+        assert.match(JSON.stringify(output), name==='report_sales_breakdown' ? /"product_name"/ : /"stock_state"/, name);
     }
     assert.deepEqual(t._meta?.securitySchemes, securitySchemes, name);
     assert.ok(securitySchemes?.length, name);
@@ -442,7 +446,19 @@ for (const version of ['2025-11-25', '2026-07-28']) {
             } finally { process.env = original; }
         }
         const result = await catalog('en');
-        await catalog('fr', new Map(result.tools.map(tool => [tool.name, tool])));
+        const english = new Map(result.tools.map(tool => [tool.name, tool]));
+        const french = await catalog('fr', english);
+        assert.equal(new Set(french.tools.map(t=>t.title)).size,198);
+        assert.equal(french.tools.filter(t=>!t.annotations.readOnlyHint).length,77);
+        for (const t of french.tools) {
+            const original = english.get(t.name);
+            assert.notEqual(t.title,original.title,t.name);
+            assert.equal(t.title,t.annotations.title,t.name);
+            assert.notEqual(t.description,original.description,t.name);
+            assert.deepEqual(t.securitySchemes,original.securitySchemes,t.name);
+            assert.deepEqual(t._meta?.ui,original._meta?.ui,t.name);
+            assert.doesNotMatch(t.description,/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/u,t.name);
+        }
         assert.equal(result.nextCursor, undefined);
         assert.equal(reviewed.length, new Set(reviewed).size);
         assert.deepEqual(result.tools.map(t => t.name).sort(), reviewed);

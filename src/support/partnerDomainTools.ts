@@ -201,7 +201,9 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
     input: I,
     output: O,
     request: (input: z.infer<z.ZodObject<I>>, oauthIssuer?: string) => PartnerRequest | { error: string },
-    { mutation = false, strict = false, destructive, idempotent = true, openWorld = false, scopeAlternatives, oauthReplayKey = false, oauthInput, oauthOmit, oauthOutput, essential }: {
+    { mutation = false, strict = false, destructive, idempotent = true, openWorld = false, scopeAlternatives, oauthReplayKey = false, oauthInput, oauthOmit, oauthOutput, merchantViewOutput, essential }: {
+        // An additive view over the normal authorized projection. Never reuse the restricted input or grant.
+        merchantViewOutput?: z.ZodRawShape;
         essential?: {
             description?: string;
             omit?: readonly (keyof I & string)[];
@@ -230,9 +232,12 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
         name,
         scopes,
         register(server: McpServer, resolve: ResolveConnection, oauth: boolean, unavailable: string, limited = false) {
+            const merchant = oauth && !limited;
             if (limited && mutation) throw new Error('Cannot register a mutation on Kash Essentiel');
             const profile = limited ? essential : undefined;
-            const alias = limited ? essentialRegisterAlias(name) : undefined;
+            const alias = oauth ? essentialRegisterAlias(name) : undefined;
+            const view = profile?.view ?? (merchant && merchantViewOutput && essential?.view
+                ? { output: merchantViewOutput, render: essential.view.render } : undefined);
             const keyed = oauth && oauthReplayKey;
             const shape = { ...input, ...(oauth ? oauthInput : {}), ...profile?.input,
                 ...(keyed ? { idempotency_key: partnerIdempotencyKey.min(16) } : {}) };
@@ -246,7 +251,7 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
                 title,
                 description: profile?.description ?? description,
                 inputSchema: shape as z.ZodRawShape,
-                outputSchema: profile?.view?.output ?? profile?.output ?? (oauth && oauthOutput ? oauthOutput : output),
+                outputSchema: view?.output ?? profile?.output ?? (oauth && oauthOutput ? oauthOutput : output),
                 annotations: {
                     readOnlyHint: !mutation, destructiveHint: destructive ?? mutation, idempotentHint: keyed || idempotent, openWorldHint: openWorld,
                 },
@@ -272,7 +277,7 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
                     plan.captureReplay = 'notice';
                 }
                 const result = await callPartner(connection, plan, responseSchema, unavailable);
-                if (!profile?.view || result.isError || !result.structuredContent) return result;
+                if (!view || result.isError || !result.structuredContent) return result;
                 const read: ReadProductLabels | undefined = name === 'report_sales_breakdown' && plan.query?.axis === 'product'
                     && connection.oauthScopes?.has('catalog.read') ? async id => {
                     // This optional lookup must not hold up an otherwise successful report.
@@ -281,7 +286,7 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
                     }, productLabels, unavailable, 2500);
                     return labels.isError ? undefined : labels.structuredContent as z.infer<typeof productLabels>;
                 } : undefined;
-                const data = await profile.view.render(result.structuredContent, read);
+                const data = await view.render(result.structuredContent, read);
                 return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
             });
             tool.inputSchema = inputSchema;

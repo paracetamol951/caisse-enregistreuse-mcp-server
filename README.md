@@ -16,7 +16,7 @@ Copy the **full URL** for your role into your MCP client. [mcp.kash.click](https
 
 | Role and task | Hosted MCP URL | Access | Tools in this build |
 | --- | --- | --- | --- |
-| [Merchant · Manage my business](#merchant-connection) | `https://mcp.kash.click/mcp` | Merchant OAuth for one shop | 193, including the hosted mailbox |
+| [Merchant · Manage my business](#merchant-connection) | `https://mcp.kash.click/mcp` | Merchant OAuth for one shop | 198, including the hosted mailbox and five read-only analyses |
 | [Partner · Connect my application](#partner-application-tools) | `https://mcp.kash.click/mcp/partner` | Registered partner app with merchant consent and token exchange | 10 tools for the application’s shop and environment |
 | [Shopper · Find a shop or prepare a cart](#buyer-service) | `https://mcp.kash.click/mcp/buyer` | Public browsing in France, with optional shopper OAuth at participating shops | 5 public tools, 13 in total with the pilot enabled |
 
@@ -257,11 +257,18 @@ Merchant OAuth can read shop settings, VAT rates and payment methods. Make chang
 | Registers, staff and tables | `data_list_cashboxes`, `data_list_users`, `data_list_tables` | Both |
 | Couriers and delivery | `data_list_delivery_men`, `data_list_delivery_zones`, `data_list_relay_points` | Both |
 | Delivery methods | `data_list_delivery_methods` | OAuth |
+| Shop analytics | `business_overview`, `sales_compare`, `product_performance`, `sales_patterns`, `stock_recommendations` | OAuth |
 | Mailbox reads | `mailbox_get`, `mailbox_list_messages`, `mailbox_get_message`, `mailbox_list_replies`, `mailbox_open_attachment`, `mailbox_list_folders` | OAuth |
 | Mailbox changes | `mailbox_update_message`, `mailbox_move_message`, `mailbox_create_folder`, `mailbox_rename_folder`, `mailbox_delete_folder` | OAuth |
 | Mailbox approval requests | `mailbox_request_send`, `mailbox_request_reply` | OAuth |
 | Account discovery and creation | `account_list`, `account_create` | STDIO |
 | Local session and diagnostics | `auth_request_otp`, `auth_login_with_otp`, `auth_logout`, `ping` | STDIO |
+
+### Interactive merchant reports
+
+The hosted merchant endpoint has 121 reads and 77 actions. Nine read tools can display self-contained MCP Apps views. They cover sales over time, comparison, product rankings, stock alerts, daily summaries, product changes, weekdays and hours, VAT, and sales versus payments. Each result also includes text and structured data. The dashboard cannot call tools or access the network. The six-tool pilot keeps its six reads.
+
+For report, order and timeline filters, cash_register_id is the common register identifier. The original filter names are still valid. Two different register IDs in one call are rejected. The end date is inclusive for sales and VAT reports and exclusive for order searches and timelines.
 
 ### Additional merchant tools
 

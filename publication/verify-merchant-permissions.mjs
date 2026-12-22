@@ -27,6 +27,20 @@ function readInventory() {
             conditional: conditional ? conditional.split('+') : [], retry });
     }
     assert.equal(inventory.size, 193);
+    // Keep the 193-tool historical audit immutable. The new rights are an independent
+    // allow-list, never derived from the runtime catalogue under test.
+    for (const [name, right] of Object.entries({
+        business_overview: 'reports.read',
+        sales_compare: 'reports.read',
+        product_performance: 'reports.read',
+        sales_patterns: 'reports.read',
+        stock_recommendations: 'catalog.read',
+    })) {
+        assert.ok(!inventory.has(name), name);
+        inventory.set(name, { effect: 'lecture', outside: 'non', alternatives: [[right]],
+            required: [], conditional: [], retry: '' });
+    }
+    assert.equal(inventory.size, 198);
     return inventory;
 }
 
@@ -306,5 +320,5 @@ async function verify(t, version) {
 }
 
 for (const version of ['2025-11-25', '2026-07-28']) {
-    test('Hosted merchant permissions and confirmations for 193 tools / ' + version, t => verify(t, version));
+    test('Hosted merchant permissions and confirmations for 198 tools / ' + version, t => verify(t, version));
 }

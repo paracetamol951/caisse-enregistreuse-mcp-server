@@ -131,7 +131,7 @@ async function requestRead(
     }
 }
 
-function registerPartnerReadTools(server: McpServer, run: RunRead, oauth: boolean, enabledTools?: ReadonlySet<string>, essential = false): void {
+function registerPartnerReadTools(server: McpServer, run: RunRead, oauth: boolean, enabledTools?: ReadonlySet<string>): void {
     const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
     const security = (scope: ReadScope) => oauth ? { _meta: { securitySchemes: [{ type: 'oauth2', scopes: [scope] }] } } : {};
     if (enabledTools && !enabledTools.has(salesSummaryToolName)) return;
@@ -147,7 +147,7 @@ function registerPartnerReadTools(server: McpServer, run: RunRead, oauth: boolea
         query: { from, to, ...(cash_register_id === undefined ? {} : { cash_register_id: String(cash_register_id) }) },
         output: salesOutput,
     }, salesSummaryScope));
-    sales.inputSchema = essential ? salesInput.refine(({ from, to }) =>
+    sales.inputSchema = oauth ? salesInput.refine(({ from, to }) =>
         from >= '1000-01-01' && to < '9999-12-31' && validReportPeriod(from, to),
         'Select 1 to 360 consecutive business dates, including both endpoints.') : salesInput;
 
@@ -165,7 +165,7 @@ function registerPartnerReadTools(server: McpServer, run: RunRead, oauth: boolea
 
 export function registerOAuthPartnerReadTools(
     server: McpServer,
-    { grant, issuer, serviceToken, challenge, enabledTools, essential }: {
+    { grant, issuer, serviceToken, challenge, enabledTools }: {
         essential?: boolean;
         enabledTools?: ReadonlySet<string>;
         grant?: KashOAuthGrant;
@@ -184,7 +184,7 @@ export function registerOAuthPartnerReadTools(
             Authorization: 'Bearer ' + serviceToken,
             'X-Kash-Mcp-Token-Ref': grant.tokenRef,
         }, reconnect);
-    }, true, enabledTools, essential);
+    }, true, enabledTools);
 }
 
 export function registerStdioPartnerReadTools(server: McpServer): boolean {

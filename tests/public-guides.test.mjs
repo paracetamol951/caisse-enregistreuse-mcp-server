@@ -58,7 +58,9 @@ for (const version of ['2025-11-25', '2026-07-28']) {
             assert.equal(discovery.instructions, guideInstructions(profile));
             assert.match(discovery.instructions, /kash:\/\/guide\/start/);
             assert.doesNotMatch(discovery.instructions, /buyer_get_connection|buyer_get_capabilities/);
-            assert.deepEqual((await result('resources/list')).resources.map(r => r.uri), pages.map(p => p.uri));
+            assert.deepEqual((await result('resources/list')).resources.map(r => r.uri), [
+                ...pages.map(p => p.uri), ...(profile === 'merchantOAuth' ? ['ui://kash-click/merchant-dashboard-v1.html'] : []),
+            ]);
             assert.deepEqual((await result('resources/templates/list')).resourceTemplates, []);
             const { uri, text, mimeType } = pages[0];
             assert.deepEqual((await result('resources/read', { uri })).contents, [{ uri, text, mimeType }]);
@@ -78,7 +80,7 @@ for (const version of ['2025-11-25', '2026-07-28']) {
                     documented.push(...[...contents[0].text.matchAll(/\x60([a-z0-9_]+)\x60/g)].map(m => m[1]));
                 }
                 const { tools } = await result('tools/list');
-                assert.equal(tools.length, 193);
+                assert.equal(tools.length, 198);
                 assert.deepEqual(documented.sort(), tools.map(t => t.name).sort());
             }
             async function denied(method, ...args) {

@@ -58,7 +58,7 @@ const reads = [
                     ambiguous_internal_reference: ambiguous('internal reference'),
                 },
             };
-        }, { strict: true, essential: {
+        }, { strict: true, merchantViewOutput: { data: product.extend({ stock_state: stockState.optional() }) }, essential: {
             description: 'Read one product by ID, barcode or internal reference. Stock is null when tracking is disabled and -1 for an untracked product.',
             output: { data: product.omit({ buyingPrice: true }) },
             view: {

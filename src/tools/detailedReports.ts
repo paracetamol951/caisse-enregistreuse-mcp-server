@@ -67,7 +67,9 @@ export const detailedReportTools = [
         }, sales, ({ from, to, cashRegisterID, axis, top, ...page }) => {
             if (!validReportPeriod(from, to)) return invalidPeriod;
             return { path: '/reports/sales-breakdown', query: { from, to, cash_register_id: cashRegisterID, axis, top }, page, errorMessages };
-        }, { strict: true, essential: {
+        }, { strict: true,
+            merchantViewOutput: { ...sales, data: z.array(sales.data.element.extend({ product_name: z.string().nullable().optional() })).max(200) },
+            essential: {
             description: 'Group net sales by product, department, channel or local hour. Check completeness and follow next_cursor for more groups.',
             input: { axis: essentialAxis },
             output: essentialSales,

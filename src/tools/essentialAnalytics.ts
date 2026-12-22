@@ -24,8 +24,8 @@ function analysis<I extends z.ZodRawShape>(
     const scopes = [analyticsScopes[name]];
     return {
         name, scopes,
-        register(server, resolve, oauth, _unavailable, essential) {
-            if (!oauth || !essential) throw new Error('Analytics require Kash Essentiel');
+        register(server, resolve, oauth) {
+            if (!oauth) throw new Error('Analytics require a hosted merchant grant');
             const localTitle = text(title);
             const tool = server.registerTool(name, {
                 title: localTitle, description: text(description),
@@ -65,8 +65,7 @@ const performanceOutput = comparisonContext.extend({
 const patternsOutput = analysisContext.extend(salesPatternsOutput.shape);
 const limit = z.number().int().min(1).max(50).optional();
 
-export function registerEssentialAnalytics(server: McpServer, options: PartnerOAuthOptions) {
-    if (!options.essential) throw new Error('Analytics require Kash Essentiel');
+export function registerHostedAnalytics(server: McpServer, options: PartnerOAuthOptions) {
     const dates = {
         period: periodFields.period.describe(text([
             'Shop business dates. Weeks start Monday. This week/month includes today so far. Last N days exclude today. Omit for custom dates.',

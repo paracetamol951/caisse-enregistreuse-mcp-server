@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import test from 'node:test';
 import express from 'express';
-import { mountKashEssentialMcp } from '../src/support/kashOAuthMcp.ts';
+import { mountKashEssentialMcp, mountKashOAuthMcp } from '../src/support/kashOAuthMcp.ts';
 import { protocols, rpc } from './buyer-http.mjs';
 
 // One fictional bakery. Two loaves at €5.50 on Wednesday, one on Tuesday.
@@ -124,8 +124,8 @@ function route(url) {
     return url.pathname + url.search;
 }
 
-for (const protocol of protocols) {
-    test('Kash Essentiel reads over MCP ' + protocol, async t => {
+for (const protocol of protocols) for (const full of [false, true]) {
+    test((full ? 'Full merchant' : 'Kash Essentiel') + ' reads over MCP ' + protocol, async t => {
         const issuer = 'https://issuer.example';
         const service = randomBytes(32).toString('base64url');
         const token = 'mcp2_' + randomBytes(40).toString('hex');
@@ -134,7 +134,10 @@ for (const protocol of protocols) {
         t.after(() => { process.env = saved; });
         process.env = { MCP_LANG: 'fr', MCP_KASH_ESSENTIAL_SERVICE_TOKEN: service };
         const app = express();
-        mountKashEssentialMcp(app, undefined, issuer);
+        if (full) {
+            process.env = { MCP_LANG:'fr', MCP_KASH_OAUTH_ISSUER:issuer, MCP_KASH_OAUTH_SERVICE_TOKEN:service };
+            mountKashOAuthMcp(app);
+        } else mountKashEssentialMcp(app, undefined, issuer);
         const http = app.listen(0, '127.0.0.1');
         t.after(() => { http.close(); http.closeAllConnections(); });
         await once(http, 'listening');
@@ -142,6 +145,7 @@ for (const protocol of protocols) {
         const localFetch = globalThis.fetch;
         const calls = [];
         const replies = new Map();
+        let allowed = scopes;
         t.mock.method(globalThis, 'fetch', async (input, init) => {
             if (input === url) return localFetch(input, { ...init, redirect: 'error' });
             const upstream = new URL(input);
@@ -152,7 +156,7 @@ for (const protocol of protocols) {
                 init.redirect !== 'error') return new Response(null, { status: 403 });
             if (path === '/oauth/introspect' && init.method === 'POST' && init.body.get('token') === token) {
                 return Response.json({ active: true, client_id: 'https://chatgpt.com/oauth/Pc1EgopNpJWQ/client.json',
-                    scope: scopes.join(' '), aud: 'https://mcp-essentiel.kash.click/mcp', iss: issuer, shop_id: shopId,
+                    scope: allowed.join(' '), aud: full ? 'https://mcp.kash.click/mcp' : 'https://mcp-essentiel.kash.click/mcp', iss: issuer, shop_id: shopId,
                     token_ref: tokenRef, exp: Math.floor(Date.now() / 1000) + 600 });
             }
             if (init.method !== 'GET' || headers.get('X-Kash-Mcp-Token-Ref') !== tokenRef || !replies.has(path)) {
@@ -164,7 +168,55 @@ for (const protocol of protocols) {
         assert.equal(discovery.status, 200);
         const { result: { tools } } = await discovery.json();
         assert.deepEqual(calls, []);
-        assert.deepEqual(tools.map(tool => tool.name).sort(), [...Object.keys(core), ...Object.keys(analytics)].sort());
+        const shared = [...Object.keys(core), ...Object.keys(analytics)].sort();
+        assert.equal(tools.length, full ? 198 : 17);
+        assert.deepEqual(tools.map(tool => tool.name).filter(name=>shared.includes(name)).sort(), shared);
+        const simulate = async (name, args) => {
+            calls.length = 0;
+            const response = await rpc(url, protocol, 'tools/call', { name, arguments: args },
+                { Authorization: 'Bearer ' + token });
+            assert.equal(response.status, 200);
+            return (await response.json()).result;
+        };
+        if (full) {
+            await t.test('Each analytical read needs its declared scope before a business request', async () => {
+                allowed = ['sales.read'];
+                for (const [name, [args]] of Object.entries(analytics)) {
+                    const denied = await simulate(name, args);
+                    assert.equal(denied.isError, true, name);
+                    assert.deepEqual(calls, ['/oauth/introspect'], name);
+                }
+                allowed = scopes;
+            });
+            await t.test('Reports without catalog access keep product IDs and do not look up names', async () => {
+                allowed = ['reports.read'];
+                const [path, query, payload] = now.groups('product', { top: 5 });
+                const target = new URL('/api/partner/v1' + path, issuer);
+                target.search = new URLSearchParams({ ...query, shop_id: shopId }).toString();
+                replies.set(route(target), payload);
+                const value = await simulate('report_sales_breakdown', core.report_sales_breakdown[0]);
+                assert.equal(value.structuredContent.data[0].key, '8');
+                assert.equal(value.structuredContent.data[0].product_name, null);
+                assert.deepEqual(calls, ['/oauth/introspect', route(target)]);
+                replies.clear();
+                allowed = scopes;
+            });
+            await t.test('Register aliases agree on the upstream query and conflicting values stop early', async () => {
+                for (const [name, legacy] of Object.entries({ order_list: 'cashboxID', report_vat: 'cashRegisterID',
+                    report_sales_breakdown: 'cashRegisterID', timeline_sales: 'cashbox_id' })) {
+                    const args = core[name][0];
+                    await simulate(name, { ...args, [legacy]: 2 });
+                    const native = [...calls];
+                    assert.equal(native.length, 2, name);
+                    assert.match(native[1], /(?:cash_register_id|cashbox_id)=2/);
+                    await simulate(name, { ...args, cash_register_id: 2 });
+                    assert.deepEqual(calls, native, name);
+                    const result = await simulate(name, { ...args, [legacy]: 1, cash_register_id: 2 });
+                    assert.ok(result.isError, name);
+                    assert.deepEqual(calls, ['/oauth/introspect'], name);
+                }
+            });
+        }
         for (const [label, cases] of [['12 core reads', core], ['5 analytical reads', analytics]]) {
             await t.test(label, async group => {
                 for (const [tool, [args, reads, expected]] of Object.entries(cases)) {
@@ -184,8 +236,10 @@ for (const protocol of protocols) {
                         assert.equal(calls[0], '/oauth/introspect');
                         assert.deepEqual(calls.slice(1).sort(), [...replies.keys()].sort());
                         assert.ok(result?.structuredContent && !result.isError);
-                        assert.doesNotMatch(JSON.stringify(result),
-                            /private|idcompteclient|buyingPrice|buying_price|expected_quantity|order_create|token_ref/);
+                        assert.doesNotMatch(JSON.stringify(result), /token_ref/);
+                        if (!full || tool in analytics) assert.doesNotMatch(JSON.stringify(result),
+                            /private|idcompteclient|buyingPrice|buying_price|expected_quantity|order_create/);
+                        if (full && tool === 'product_list') assert.equal(result.structuredContent.data[0].buying_price,undefined);
                         assert.partialDeepStrictEqual(result.structuredContent, expected);
                         const table = tool === 'data_list_pending_orders';
                         assert.deepEqual(JSON.parse(result.content[0].text),

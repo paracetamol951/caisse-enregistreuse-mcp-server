@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 export const profiles = {
-    merchant: { runtime: 'merchant', route: '/mcp', url: 'https://mcp.kash.click/mcp', count: 193, reads: 116 },
+    merchant: { runtime: 'merchant', route: '/mcp', url: 'https://mcp.kash.click/mcp', count: 198, reads: 121 },
     partner: { runtime: 'merchant', route: '/mcp/partner', url: 'https://mcp.kash.click/mcp/partner', count: 10, reads: 7 },
     essential: { runtime: 'essential', route: '/mcp', url: 'https://mcp-essentiel.kash.click/mcp', count: 17, reads: 17 },
     buyer: { runtime: 'buyer', route: '/mcp/buyer', url: 'https://mcp.kash.click/mcp/buyer', count: 5, reads: 5 },
@@ -19,6 +19,8 @@ const retired = new Set([
 export const protocols = ['2025-11-25', '2026-07-28'];
 const widgetUri = 'ui://kash-essentiel/dashboard-v1.html';
 const widgetTools = new Set(['business_overview', 'sales_compare', 'stock_recommendations', 'timeline_sales', 'report_sales_breakdown']);
+const merchantWidget = 'ui://kash-click/merchant-dashboard-v1.html';
+const merchantViews = new Set([...widgetTools, 'sales_patterns', 'product_performance', 'report_vat', 'sales_summary']);
 const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const clientInfo = { name: 'kash-release-check', version: '1.0.0' };
 export const reference = () => JSON.parse(readFileSync(new URL('./reference.json', import.meta.url), 'utf8'));
@@ -81,18 +83,25 @@ export function inspectTools(name, tools) {
             assert.equal(t._meta?.['openai/outputTemplate'], view ? widgetUri : undefined, t.name + ' template');
             if (view) assert.deepEqual(t._meta.securitySchemes, t.securitySchemes, t.name + ' widget access');
         }
+        if (name === 'merchant') {
+            const view = merchantViews.has(t.name);
+            assert.deepEqual(t._meta?.ui, view ? { resourceUri: merchantWidget, visibility: ['model'] } : undefined, t.name);
+            assert.equal(t._meta?.['openai/outputTemplate'], view ? merchantWidget : undefined, t.name);
+            if (view) assert(t.annotations.readOnlyHint && !t.annotations.openWorldHint, t.name);
+        }
         byName[t.name] = sha(t);
     }
     if (name === 'essential') {
         for (const tool of widgetTools) assert(Object.hasOwn(byName, tool), 'Missing widget tool ' + tool);
     }
+    if (name === 'merchant') for (const t of merchantViews) assert(Object.hasOwn(byName,t),t);
     assert.equal(tools.length, count, name + ' count');
     assert.equal(read, reads, name + ' reads');
     return { count, reads, digest: sha(tools), byName };
 }
 
-async function inspectWidget(rpc, pages) {
-    assert.deepEqual(pages.map(page => page.uri), [widgetUri], 'Expected only the Essentiel dashboard');
+async function inspectWidget(rpc, pages, profile, widgetUri) {
+    assert.deepEqual(pages.map(page => page.uri), [widgetUri], 'Expected the dashboard for '+profile);
     const [page] = pages;
     assert.equal(page.mimeType, 'text/html;profile=mcp-app');
     const { contents } = await rpc('resources/read', { uri: widgetUri });
@@ -102,7 +111,7 @@ async function inspectWidget(rpc, pages) {
     assert.equal(widget.mimeType, page.mimeType);
     assert.match(widget.text, /^<!doctype html>/i);
     assert.deepEqual(widget._meta, page._meta);
-    const domain = new URL(profiles.essential.url).origin;
+    const domain = new URL(profiles[profile].url).origin;
     assert.deepEqual(widget._meta.ui, { domain, prefersBorder: true,
         csp: { connectDomains: [], resourceDomains: [], frameDomains: [] } });
     assert.equal(widget._meta['openai/widgetDomain'], domain);
@@ -123,14 +132,16 @@ export async function inspect(name, base, version) {
     const catalog = inspectTools(name, list.tools);
     const guides = {};
     let widgets;
-    if (name === 'essential') assert(info.capabilities?.resources, 'Missing Essentiel UI capability');
+    if (['essential','merchant'].includes(name)) assert(info.capabilities?.resources, 'Missing UI capability for '+name);
     if (info.capabilities?.resources) {
         const pages = await rpc('resources/list');
         assert(!pages.nextCursor, name + ' resources paginated');
         if (name === 'essential') {
-            widgets = await inspectWidget(rpc, pages.resources);
+            widgets = await inspectWidget(rpc, pages.resources, name, widgetUri);
         } else {
+            if (name === 'merchant') widgets = await inspectWidget(rpc, pages.resources.filter(p=>p.uri===merchantWidget),name,merchantWidget);
             for (const page of pages.resources) {
+                if (name === 'merchant' && page.uri === merchantWidget) continue;
                 assert.match(page.uri, /^kash:\/\/guide\/[a-z-]+$/);
                 assert(!Object.hasOwn(guides, page.uri), 'duplicate guide ' + page.uri);
                 const { contents } = await rpc('resources/read', { uri: page.uri });

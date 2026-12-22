@@ -68,12 +68,23 @@ export function registerGuidePages(server: McpServer, pages: TaskGuide['pages'])
     }
 }
 
-export function registerModernGuidePages(server: Server, pages: TaskGuide['pages']) {
+// Modern MCP has a single handler per method. Append the optional public dashboard
+// to the same dispatcher as the guides, so neither can mask the other.
+type Dashboard = {
+    uri: string; name: string;
+    metadata: { mimeType: string; _meta: Record<string, unknown> };
+    read(): Promise<{ contents: {uri: string; mimeType: string; text: string; _meta: Record<string, unknown>}[] }>;
+};
+export function registerModernGuidePages(server: Server, pages: TaskGuide['pages'], dashboard?: Dashboard) {
     server.setRequestHandler('resources/list', async () => ({
-        resources: pages.map(({ uri, name, description, mimeType }) => ({ uri, name, description, mimeType })),
+        resources: [
+            ...pages.map(({ uri, name, description, mimeType }) => ({ uri, name, description, mimeType })),
+            ...(dashboard ? [{ uri: dashboard.uri, name: dashboard.name, ...dashboard.metadata }] : []),
+        ],
     }));
     server.setRequestHandler('resources/templates/list', async () => ({ resourceTemplates: [] }));
     server.setRequestHandler('resources/read', async ({ params }) => {
+        if (dashboard && params.uri === dashboard.uri) return dashboard.read();
         const item = pages.find(candidate => candidate.uri === params.uri);
         if (!item) throw new ResourceNotFoundError(params.uri);
         const { uri, mimeType, text } = item;

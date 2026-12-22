@@ -1,7 +1,8 @@
 import { requestBudget, type Limits } from './requestBudget.js';
 import { analyticsScopes, essentialClients, essentialInstructions, essentialResource, essentialScope, essentialScopes, essentialTools } from './kashEssential.js';
-import { registerEssentialAnalytics } from '../tools/essentialAnalytics.js';
+import { registerHostedAnalytics } from '../tools/essentialAnalytics.js';
 import { essentialWidgetUri, registerEssentialWidget, registerModernEssentialWidget, withEssentialWidget } from './essentialWidgetResource.js';
+import { merchantDashboard, merchantDashboardUri, withMerchantWidget } from './merchantWidgetResource.js';
 import { merchantToolMetadata } from './merchantToolMetadata.js';
 import { readJson } from '../support/responseBody.js';
 import { version } from '../runtime.js';
@@ -120,7 +121,7 @@ function parseBearer(auth: string | undefined, partner: boolean): string | undef
     if (/^[a-f0-9]{80}$/i.test(token) || /^mcp2_[a-f0-9]{80}$/.test(token)) return token;
 }
 
-function requestedScopes(messages: unknown[], partner: boolean, essential: boolean): string[] {
+function requestedScopes(messages: unknown[], partner: boolean, analytics: boolean): string[] {
     const scopes = new Set<string>();
     for (const message of messages) {
         const call = message as { method?: unknown; params?: { name?: unknown; arguments?: unknown } } | null;
@@ -129,7 +130,7 @@ function requestedScopes(messages: unknown[], partner: boolean, essential: boole
             for (const scope of partnerApplicationToolScopes(call.params.name)) scopes.add(scope);
             continue;
         }
-        if (essential && Object.hasOwn(analyticsScopes, call.params.name)) {
+        if (analytics && Object.hasOwn(analyticsScopes, call.params.name)) {
             scopes.add(analyticsScopes[call.params.name as keyof typeof analyticsScopes]);
             continue;
         }
@@ -154,8 +155,9 @@ function withSecuritySchemes<Tool extends { _meta?: Record<string, unknown> }>(t
 
 function discoveryTools(tools: ListToolsResult['tools'], partner: boolean, essential: boolean) {
     return tools.map(tool => {
-        const descriptor = partner ? tool : merchantToolMetadata(tool, essential);
-        return withSecuritySchemes(essential ? withEssentialWidget(descriptor) : descriptor);
+        if (partner) return withSecuritySchemes(tool);
+        const descriptor = merchantToolMetadata(tool, essential);
+        return withSecuritySchemes(essential ? withEssentialWidget(descriptor) : withMerchantWidget(descriptor));
     });
 }
 
@@ -230,7 +232,7 @@ async function serveModernMcp(
             instructions: essential ? essentialInstructions() : guideInstructions(profile),
         });
         if (essential) registerModernEssentialWidget(server);
-        else registerModernGuidePages(server, guidePages(profile));
+        else registerModernGuidePages(server, guidePages(profile), profile !== 'partner' ? merchantDashboard : undefined);
         server.setRequestHandler('tools/list', async ({ params }) => {
             const result: unknown = await list(params?.cursor);
             if (!isSpecType.ListToolsResult(result)) throw new Error('Invalid Kash tool list');
@@ -340,12 +342,13 @@ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boo
             const { method, params } = (message ?? {}) as { method?: unknown; params?: { uri?: unknown } };
             if (method === 'resources/read') {
                 if (essential) return params?.uri !== essentialWidgetUri;
+                if (!partner && params?.uri === merchantDashboardUri) return false;
                 return typeof params?.uri !== 'string' || !publicGuideUris[profile].has(params.uri);
             }
             return typeof method === 'string' && !discoveryMethods.has(method)
                 && !(modern && method === 'server/discover');
         });
-        const scopes = requestedScopes(messages, partner, essential);
+        const scopes = requestedScopes(messages, partner, essential || profile === 'merchantOAuth');
         if (essential && (scopes.some(scope => !essentialScope(scope)) || messages.some(message => {
             const call = message as { method?: string; params?: { name?: string } } | null;
             return call?.method === 'tools/call' && !essentialTools.has(call.params?.name ?? '');
@@ -417,7 +420,7 @@ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boo
                 if (essential) {
                     registerOAuthTimelineTools(server, options);
                     registerKashOAuthWorkerTools(server, options);
-                    registerEssentialAnalytics(server, options);
+                    registerHostedAnalytics(server, options);
                 }
             } else {
                 registerMerchantTools(server, authorization, challenge);
@@ -463,7 +466,11 @@ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boo
             server.server.setRequestHandler(ListToolsRequestSchema, ({ params }) => list(params?.cursor));
         }
         if (essential) registerEssentialWidget(server);
-        else registerGuide(server, profile);
+        else {
+            registerGuide(server, profile);
+            if (!essential && !partner) server.registerResource(merchantDashboard.name, merchantDashboardUri,
+                merchantDashboard.metadata, merchantDashboard.read);
+        }
         const listRequestIds = new Set<RequestId>();
         for (const message of messages) {
             if (isJSONRPCRequest(message) && message.method === 'tools/list') listRequestIds.add(message.id);
@@ -550,6 +557,7 @@ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boo
         registerOAuthAgendaTools(server, { grant, issuer, serviceToken, challenge });
         registerOAuthMerchantReads(server, { grant, issuer, serviceToken, challenge });
         registerOAuthMerchantWrites(server, { grant, issuer, serviceToken, challenge });
+        registerHostedAnalytics(server, { grant, issuer, serviceToken, challenge });
     }
 
     const parseMcpJson = express.json({ limit: mcpRequestBodyLimit });

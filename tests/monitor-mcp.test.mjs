@@ -20,18 +20,23 @@ const extra = ['stock_recommendations', 'business_overview', 'sales_compare', 's
 const views = ['stock_recommendations', 'business_overview', 'sales_compare', 'timeline_sales', 'report_sales_breakdown'];
 const uri = 'ui://kash-essentiel/dashboard-v1.html';
 
+const fullUri = 'ui://kash-click/merchant-dashboard-v1.html';
+const fullViews = [...views, 'product_performance', 'sales_patterns', 'sales_summary', 'report_vat'];
 function catalog(url, generation) {
+    const full = url === merchant && generation === '17-ui+198';
     const isPublic = url === nearbyUrl || url === merchant + '/buyer';
     const names = isPublic ? publicNames : url === essential ? (generation === '12' ? core : [...core, ...extra])
+        : full ? [...fullViews, ...Array.from({length:198-fullViews.length},(_,n)=>'tool_'+n)]
         : Array.from({ length: url === merchant ? 193 : 10 }, (_, n) => 'tool_' + n);
     return names.map((name, i) => {
         const scope = name === 'shop_get_capabilities' ? [] : /order/.test(name) ? ['sales.read']
             : /^(product_list|plu_get|stock_recommendations|inventory_balances)$/.test(name) ? ['catalog.read'] : ['reports.read'];
         const securitySchemes = [isPublic ? { type: 'noauth' } : { type: 'oauth2', scopes: scope }];
-        const ui = generation === '17-ui' && views.includes(name)
-            ? { ui: { resourceUri: uri, visibility: ['model'] }, 'openai/outputTemplate': uri } : {};
+        const view = full ? fullViews.includes(name) : generation.startsWith('17-ui') && views.includes(name);
+        const resourceUri = full ? fullUri : uri;
+        const ui = view ? { ui: { resourceUri, visibility: ['model'] }, 'openai/outputTemplate': resourceUri } : {};
         return { name, description: 'test', inputSchema: {}, securitySchemes, _meta: { securitySchemes, ...ui },
-            annotations: { readOnlyHint: isPublic || url === essential || i < (url === merchant ? 116 : 7),
+            annotations: { readOnlyHint: isPublic || url === essential || i < (full ? 121 : url === merchant ? 116 : 7),
                 destructiveHint: false, openWorldHint: false } };
     });
 }
@@ -47,8 +52,8 @@ function simulated(generation = '12', override = () => undefined) {
         if (m?.method === 'initialize') return out({ protocolVersion: '2025-11-25',
             serverInfo: { name: targets.get(url) }, capabilities: { tools: {} } });
         if (m?.method === 'tools/list') return out({ tools: catalog(url, generation) });
-        if (m?.method === 'resources/read' && m.params.uri === uri) return out({ contents: [{ uri, text: '<!doctype html>',
-            mimeType: 'text/html;profile=mcp-app', _meta: { ui: { domain: new URL(essential).origin,
+        if (m?.method === 'resources/read' && m.params.uri === (url===merchant ? fullUri : uri)) return out({ contents: [{ uri:m.params.uri, text: '<!doctype html>',
+            mimeType: 'text/html;profile=mcp-app', _meta: { ui: { domain: new URL(url).origin,
                 csp: { connectDomains: [], resourceDomains: [], frameDomains: [] } } } }] });
         if (url === issuer + '/.well-known/oauth-authorization-server') return Response.json({
             issuer, token_endpoint: issuer, authorization_endpoint: issuer + '/oauth/authorize', revocation_endpoint: issuer + '/oauth/revoke',
@@ -78,11 +83,11 @@ test('availability initializes each real public route once and never follows a r
     }
 });
 test('all supported catalogue baselines cover OAuth and the exact graphical release', async () => {
-    for (const baseline of ['12', '17', '17-ui']) {
+    for (const baseline of ['12', '17', '17-ui', '17-ui+198']) {
         const { seen, request } = simulated(baseline);
         const result = await check('catalogues', baseline, request);
         assert.equal(result.status, 'ok', JSON.stringify(result));
-        assert.equal(seen.length, baseline === '17-ui' ? 10 : 9);
+        assert.equal(seen.length, baseline === '17-ui+198' ? 11 : baseline === '17-ui' ? 10 : 9);
         assert.equal(seen.some(([, method]) => method === 'tools/call'), false);
         assert.equal(result.checks.find(c => c.profile === 'essential').tools, parseInt(baseline, 10));
     }

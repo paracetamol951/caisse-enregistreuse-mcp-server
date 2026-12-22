@@ -87,7 +87,9 @@ for (const version of protocols) {
         const merchant = await listen(other);
         for (const endpoint of [merchant, merchant + '/partner']) {
             assert.ok((await read('resources/list', {}, endpoint)).resources.every(resource => resource.uri !== uri));
-            assert.ok((await read('tools/list', {}, endpoint)).tools.every(tool => !tool._meta?.ui && !tool._meta?.['openai/outputTemplate']));
+            const linked = (await read('tools/list', {}, endpoint)).tools.filter(t=>t._meta?.ui || t._meta?.['openai/outputTemplate']);
+            assert.equal(linked.length,endpoint===merchant?9:0);
+            for(const t of linked) assert.equal(t._meta.ui.resourceUri,'ui://kash-click/merchant-dashboard-v1.html');
             assert.equal((await rpc(endpoint, version, 'resources/read', { uri })).status, 401);
         }
         assert.equal(upstream.mock.callCount(), 0);

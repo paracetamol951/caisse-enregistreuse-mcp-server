@@ -82,7 +82,9 @@ export const inventoryTools = [
                     expiry_from: expiryFrom, expiry_to: expiryTo, fields: selected.join(','),
                 }, page: paging, projection: z.object(page(product.pick(mask))), errorMessages,
             };
-        }, { ...read, essential: {
+        }, { ...read,
+            merchantViewOutput: page(product.partial().extend({ id: positive, stock_state: stockState.optional() })),
+            essential: {
             input: { fields: z.array(essentialProduct.keyof()).min(1).max(Object.keys(essentialProduct.shape).length)
                 .refine(keys => keys.length === new Set(keys).size, 'Select each field only once.').optional() },
             output: page(essentialProduct.partial().extend({ id: positive })),

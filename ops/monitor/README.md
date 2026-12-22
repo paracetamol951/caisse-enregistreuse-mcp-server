@@ -25,6 +25,8 @@ La première référence est `12`. Le profil commerçant expose 193 outils, le p
 
 Choisir explicitement le catalogue Essentiel attendu. Pour le lot 2 seul utiliser `17`. Pour les lots 2 et 3 utiliser `17-ui`. Cette dernière valeur vérifie les cinq déclarations de vue et la lecture du modèle HTML. Le contrôle ne bascule jamais automatiquement de 17 à 12. Il complète la comparaison exhaustive des contrats de livraison.
 
+En recette, la référence `17-ui+198` vérifie également les 198 outils du serveur commerçant, dont 121 lectures et neuf vues, ainsi que son modèle HTML distinct. Elle conserve les cinq vues d’Essentiel. Pour le serveur à 193 outils et Essentiel à 17 outils avec interface, garder `17-ui`. Ne changer la référence du suivi qu’au moment de la bascule correspondante. En cas de retour à la version à 193 outils, rétablir aussi `17-ui`.
+
 ## Essais ponctuels
 
 Depuis le dossier de supervision préparé, les deux premières commandes accèdent aux URL publiques. La troisième télécharge seulement le document public d’OpenAI. La dernière lit un fichier d’état local et ne contacte jamais l’ancienne adresse.
@@ -67,7 +69,7 @@ systemctl start kash-mcp-watch@availability.service kash-mcp-watch@catalogues.se
 systemctl enable --now kash-mcp-watch@availability.timer kash-mcp-watch@catalogues.timer kash-mcp-ip.timer
 ```
 
-Pour changer de référence, renseigner `KASH_ESSENTIAL_BASELINE=17-ui` ou `KASH_ESSENTIAL_BASELINE=17` dans `/etc/kash-mcp-monitor/baseline.conf` au moment de la bascule. Ne placer aucun secret dans ce fichier. Vérifier le résultat en relançant le service de catalogue.
+Pour changer de référence, renseigner `KASH_ESSENTIAL_BASELINE` avec la valeur du couple de catalogues à surveiller dans `/etc/kash-mcp-monitor/baseline.conf` au moment de la bascule. Ne placer aucun secret dans ce fichier. Vérifier le résultat en relançant le service de catalogue.
 
 Sur chaque frontal Kash, installer uniquement `oauth.mjs` dans le même dossier avec les unités OAuth. Vérifier la disponibilité de Node.js 24, le chemin du journal et les droits de lecture du groupe `www-data`. Le service n’a pas accès au réseau. Il dispose d’un répertoire d’état privé conservé entre les passages. Protéger les droits du répertoire d’installation. Ne jamais rendre le journal public.
 

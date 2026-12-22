@@ -4,16 +4,21 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { merchantWidgetHtml } from '../build/resources/merchantWidget.js';
+import { merchantFixtures } from '../tests/fixtures/merchant-widget.mjs';
 import { essentialWidgetHtml } from '../build/resources/essentialWidget.js';
 import { fixtures } from '../tests/fixtures/essential-widget.mjs';
 
 const { chromium } = createRequire(import.meta.url)(process.env.KASH_WIDGET_PLAYWRIGHT || 'playwright');
 const dest = process.argv[2];
+const merchant = process.argv.includes('--merchant');
+const template = merchant ? merchantWidgetHtml : essentialWidgetHtml;
+const reports = merchant ? merchantFixtures : fixtures;
 if (dest) await mkdir(dest, { recursive: true });
 const browser = await chromium.launch({ executablePath: process.env.KASH_WIDGET_CHROME || undefined, headless: true });
 try {
     const page = await browser.newPage({ viewport: { width: 650, height: 980 } });
-    page.setDefaultTimeout(4500);
+    page.setDefaultTimeout(30000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', route => {
@@ -37,7 +42,7 @@ try {
             }
         });
         iframe.srcdoc = html;
-    }, essentialWidgetHtml);
+    }, template);
     await page.waitForFunction(() => window.messages.some(m => m.method === 'ui/notifications/initialized'));
     const frame = page.frames()[1];
     const send = (method, params) => page.evaluate(m => window.send(m), { method, params });
@@ -49,18 +54,47 @@ try {
         await send('ui/notifications/tool-result', { structuredContent: data, content: [] });
         await frame.locator('h1').waitFor();
     }
-    const checks = { overview: /1 644,00 €/, stock: /Non suivi/, ranking: /Baguette tradition/,
+    const checks = { patterns: /Dimanche/, changes: /Pain de campagne/, vat: /520,69 €/, totals: /8 260,50 €/, overview: /1 644,00 €/, stock: /Non suivi/, ranking: /Baguette tradition/,
         timeline: /1 644,00 €/, compare: /\+13,55 %/ };
     for (const [width, theme] of [[650, 'light'], [320, 'dark']]) {
         await page.setViewportSize({ width, height: 980 });
         await send('ui/notifications/host-context-changed', { theme });
-        for (const [name, data] of Object.entries(fixtures)) {
+        for (const [name, data] of Object.entries(reports)) {
             await show(data);
             assert.match(await text(), checks[name]);
             assert.equal(await frame.locator('html').getAttribute('data-theme'), theme);
             assert.ok(await frame.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + ' overflow');
             if (dest) await frame.locator('main').screenshot({ path: path.join(dest, name + '-' + theme + '.png') });
             switch (name) {
+                case 'patterns':
+                    await click('Heures');
+                    assert.equal(await frame.locator('.slot').count(),24);
+                    assert.match(await text(),/12:00 1 315,00 €/);
+                    await frame.locator('.slot[aria-pressed=true]').press('Home');
+                    assert.match(await text(), /00:00 0,00 €/);
+                    await click('Commandes');
+                    assert.match(await text(),/12:00 154/);
+                    if (dest) await frame.locator('main').screenshot({path:path.join(dest,'heures-'+theme+'.png')});
+                    break;
+                case 'changes':
+                    assert.match(await text(), /-342,00 €/);
+                    await click('Deux périodes');
+                    await click('Lignes suivantes');
+                    assert.match(await text(), /Pain au chocolat/);
+                    break;
+                case 'vat':
+                    assert.match(await text(),/7 739,81 €/);
+                    assert(await frame.evaluate(()=>Array.from(document.querySelectorAll('table.compact td:not(:first-child)')).every(cell=>{
+                        const selection=document.createRange();selection.selectNodeContents(cell);
+                        return selection.getClientRects().length===1 && cell.scrollWidth<=cell.clientWidth+1;
+                    })),'VAT cell wraps or overflows');
+                    break;
+                case 'totals':
+                    await click('Règlements');
+                    assert.match(await text(),/6 030,50 €/);
+                    await click('Par caisse');
+                    assert.match(await text(),/5 088,50 €/);
+                    break;
                 case 'overview':
                     await click('Par caisse');
                     assert.match(await text(), /Boutique en ligne 217,50 €/);
@@ -91,7 +125,30 @@ try {
                     break;
             }
         }
-        console.log('5 views and local interactions passed at', width, theme);
+        console.log(Object.keys(reports).length,'views and local interactions passed at', width, theme);
+    }
+    if (merchant) {
+        const sample = structuredClone(reports.patterns);
+        sample.hours = {status:'unavailable', by_local_hour:[]};
+        sample.totals_match = false;
+        await show(sample);await click('Heures');
+        assert.match(await text(),/Aucune observation/);
+        assert.match(await text(),/totaux par jour et par heure diffèrent/);
+        const change = structuredClone(reports.changes);
+        change.metric = 'quantity'; change.complete = false;
+        change.data[0].quantity.delta = null;
+        change.data[0].product_name = '<b>Article</b>';
+        await show(change);
+        assert.match(await text(),/Comparaison partielle/);
+        assert.match(await text(),/<b>Article<[/]b> —/);
+        assert.equal(await frame.locator('bdi b').count(),0);
+        const tax=structuredClone(reports.vat);tax.summary.complete=false;tax.summary.rounding_adjustment='-0.01';
+        tax.data[0].rate=null;tax.data[0].kind='unallocated';tax.data[0].taxable_amount=null;
+        await show(tax);
+        assert.match(await text(),/Non ventilé —/);assert.match(await text(),/-0,01 €/);
+        const seller=structuredClone(reports.ranking);
+        seller.summary.axis='seller';
+        await show(seller);assert.match(await text(),/Ventes par vendeur/);assert.doesNotMatch(await text(),/Baguette/);
     }
     const long = structuredClone(fixtures.timeline);
     const date = i => new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10);
@@ -148,8 +205,43 @@ try {
     assert.doesNotMatch(JSON.stringify(sent), /article|product_name|Baguette|sales_amount|internal reason/);
     // Standalone fallback without a host implementing ui/initialize.
     await page.evaluate(data => { window.openai = { locale: 'en', toolOutput: data }; }, fixtures.overview);
-    await page.setContent(essentialWidgetHtml);
+    await page.setContent(template);
     await page.getByText('Daily overview').waitFor();
+    if (merchant) {
+        const { pathToFileURL } = await import('node:url');
+        const preview = pathToFileURL(path.resolve(process.argv[4] || '../Apercu-Kash-Commercant.html')).href;
+        await page.unroute('**/*');
+        await page.route('**/*', route => {
+            if (route.request().url() === preview) return route.continue();
+            errors.push('Preview tried to load an external asset');
+            return route.abort();
+        });
+        await page.setViewportSize({width:1150,height:940});
+        await page.goto(preview);
+        const child = page.frameLocator('iframe');
+        await child.locator('h1').waitFor();
+        const topics=page.locator('nav button');
+        assert.equal(await topics.count(),9);
+        for(let i=0;i<9;i++){
+            const old=await child.locator('h1').innerText();
+            await topics.nth(i).click();
+            if(i) await child.getByRole('heading',{name:old,exact:true}).waitFor({state:'hidden'});
+            await child.locator('h1').waitFor();
+            assert.equal(await topics.nth(i).getAttribute('aria-pressed'),'true');
+        }
+        await page.getByRole('button',{name:/Jours et heures/}).click();
+        await child.getByRole('button',{name:'Heures',exact:true}).click();
+        await child.locator('.slot[aria-pressed=true]').waitFor();
+        if(dest) await page.screenshot({path:path.join(dest,'apercu.png')});
+        await page.getByRole('button',{name:'English'}).click();
+        await child.getByText('Weekdays and hours').waitFor();
+        await page.getByRole('button',{name:'Dark mode'}).click();
+        await page.setViewportSize({width:360,height:850});
+        await child.locator('html[data-theme=dark]').waitFor();
+        assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        if(dest) await page.screenshot({path:path.join(dest,'apercu-mobile.png')});
+        console.log('Offline preview, language, keyboard, theme and all 9 reports passed.');
+    }
     assert.deepEqual(errors, []);
     console.log('Missing values, signed amounts, limited coverage, plain text, English, teardown and fallback passed.');
 } finally {

@@ -66,6 +66,9 @@ function buildGuide(language: 'en' | 'fr') {
         {
             id: 'inventory', title: text('Check current and expected stock', 'Comparer stock disponible et livraisons attendues'),
             steps: [
+                step('stock_recommendations',
+                    'Review products below their thresholds. The gap is a stock alert, not a supplier order quantity. Untracked stock has no known quantity. No order is placed.',
+                    'Repérer les articles dont le stock atteint ou franchit le seuil. L’écart au seuil ne détermine pas une commande fournisseur. La quantité est inconnue sans suivi. Aucune commande créée.'),
                 step('inventory_balances',
                     'Use atOrBelowThreshold=true to include equality and stockouts. With active restocking and purchase_orders.read, includeExpected=true returns expected_quantity separately. Keep incoming units separate from stock on hand. Perform physical counts in Kash.',
                     'Utiliser atOrBelowThreshold=true pour inclure les articles au seuil et en rupture. Avec le réassort actif et purchase_orders.read, includeExpected=true renvoie expected_quantity séparément. Distinguer livraisons attendues et stock disponible. Effectuer les inventaires physiques dans Kash.'),
@@ -225,6 +228,12 @@ function buildGuide(language: 'en' | 'fr') {
         {
             id: 'reports', title: text('Compare sales, VAT and breakdowns', 'Comparer chiffre d’affaires, TVA et répartitions'),
             steps: [
+                step('business_overview sales_compare',
+                    'Daily or period overview by register and comparison against an earlier period. Check open days and unequal ranges. A zero or negative baseline has no reliable percentage.',
+                    'Bilan de la journée ou de la période par caisse, comparaison avec une période antérieure. Vérifier les journées ouvertes et les durées différentes. Une base nulle ou négative ne donne pas de pourcentage fiable.'),
+                step('product_performance sales_patterns',
+                    'Compare product gains or declines, weekday averages and hourly totals. Check coverage. Product names require catalog.read and may be absent. Activity is measured in orders, not visitors.',
+                    'Comparer les hausses et baisses par produit, les moyennes par jour de semaine et les totaux horaires. Vérifier la couverture. Les noms actuels nécessitent catalog.read et peuvent manquer. Le nombre de commandes ne mesure pas les visiteurs.'),
                 step('sales_summary',
                     'For turnover by business day or register use gross sales, refunds and net sales. For this summary, VAT and breakdowns, both business dates are inclusive, up to 360 days. For one day use from=2026-11-25 and to=2026-11-25.',
                     'Pour le chiffre d’affaires par journée commerciale ou caisse, consulter ventes brutes, remboursements et ventes nettes. Pour ce bilan, la TVA et les répartitions, les deux dates commerciales sont incluses, sur 360 jours maximum. Pour un jour, from=2026-11-25 et to=2026-11-25.'),
@@ -375,11 +384,13 @@ function buildGuide(language: 'en' | 'fr') {
         language, topics, help: 'mcp/#mcp-access',
         label: text('Merchant OAuth', 'Commerçant OAuth'),
         instructions: text(
-            'Start with shop_get_capabilities for shop, business day and permissions. Check purchase_capabilities for supplier deliveries. Confirm changes and consequences before writing. Private approvals belong to the merchant in Kash. Check the original outcome before retrying.',
-            'Vérifier la boutique, la journée commerciale et les droits avec shop_get_capabilities. Pour les réceptions fournisseurs, consulter aussi purchase_capabilities. Confirmer les changements et leurs effets avant écriture. Seul le commerçant valide les demandes privées dans Kash. Vérifier le résultat initial avant toute reprise.'),
+            'Start with shop_get_capabilities for shop, business day and permissions. Check purchase_capabilities for supplier deliveries. Confirm changes and consequences before writing. Private approvals belong to the merchant in Kash. Check the original outcome before retrying. If a report is already displayed, summarize the findings without duplicating its chart.',
+            'Vérifier la boutique, la journée commerciale et les droits avec shop_get_capabilities. Pour les réceptions fournisseurs, consulter aussi purchase_capabilities. Confirmer les changements et leurs effets avant écriture. Seul le commerçant valide les demandes privées dans Kash. Vérifier le résultat initial avant toute reprise. Lorsqu’un rapport est déjà affiché, résumer ses résultats sans reproduire son graphique.'),
         example: text('Which products are running low, and which of them are already on a supplier order?',
             'Quels articles sont au seuil d’alerte et lesquels sont déjà en commande chez un fournisseur ?'),
         advice: [
+            text('If the chat already displays an interactive report, summarize the main findings without redrawing the same chart. Without a view, report the figures and the period in text. Use cash_register_id for one register. Orders and timeline exclude the end date.',
+                'Si le chat affiche déjà le rapport interactif, résumer ses résultats sans reproduire le graphique. Sans composant, donner les chiffres et la période en texte. Le filtre cash_register_id sélectionne une caisse. Commandes et frise excluent la date de fin.'),
             text('Check the shop, operator, requested fields and granted scopes. Reconnect in Kash if the merchant wants to grant missing access. Use IDs from this shop. Keep barcodes as strings. Never ask for passwords, identity document numbers or card details.',
                 'Vérifier la boutique, l’opérateur, les champs demandés et les droits accordés. Si le commerçant souhaite accorder des droits manquants, lui proposer de se reconnecter dans Kash. Utiliser les identifiants de cette boutique. Conserver les codes-barres en texte. Ne jamais demander de mot de passe, numéro de pièce d’identité ou coordonnées de carte.'),
             text('Use the shop timezone and business_day for relative sales dates. Check each range. Sales reports include the last day. Exports exclude it.',

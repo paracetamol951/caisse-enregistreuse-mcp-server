@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kash.click · Neuf rapports commerçants</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:light;--bg:#f4f6fb;--paper:#fff;--line:#dfe4ec;--ink:#172239;--dim:#576684;--blue:#354caa;--wash:#e6ebff;--green:#067554}
+:root[data-theme=dark]{color-scheme:dark;--bg:#12151d;--paper:#1c1e25;--ink:#eff2fc;--dim:#b3c0d7;--line:#353c4e;--blue:#b2c1ff;--wash:#262f4c;--green:#8ce5bb}
+body{margin:0;color:var(--ink);background:var(--bg);font:15px/1.48 system-ui,-apple-system,Segoe UI,sans-serif}
+header{height:74px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;padding:0 5vw;background:var(--paper)}
+.logo{font-size:21px;font-weight:780;letter-spacing:-.7px} .minor{color:var(--dim);font-size:13px}
+header .right{margin-left:auto;display:flex;gap:8px}button{background:none;color:inherit;font:inherit;cursor:pointer;border:1px solid var(--line);padding:7px 12px;border-radius:10px;font-size:13px;font-weight:570}
+button:hover{background:var(--wash)}button:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+main{width:min(1020px,93%);margin:38px auto 36px;display:grid;grid-template-columns:235px minmax(0,1fr);gap:clamp(18px,4vw,70px)}
+nav{display:flex;flex-direction:column;gap:5px}
+nav button{display:flex;align-items:center;text-align:left;gap:11px;padding:10px 12px;border:0;font-size:14px;font-weight:550;white-space:nowrap}
+nav span{font-size:11px;font-variant-numeric:tabular-nums;color:var(--dim)}
+nav [aria-pressed=true]{background:var(--wash);color:var(--blue);font-weight:690}
+h1{font-size:clamp(21px,2.1vw,27px);line-height:1.28;margin:7px 0 23px;font-weight:650;letter-spacing:-.028em;max-width:660px}
+.kicker{font-size:11px;letter-spacing:1.5px;text-transform:uppercase;font-weight:700;color:var(--green)}
+section{min-width:0}iframe{display:block;width:100%;height:500px;background:var(--paper);border:1px solid var(--line);border-radius:19px;box-shadow:0 4px 14px #131c3708}
+.meta{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:5px;margin:14px 0;font-size:12px;color:var(--dim)}
+code{color:var(--blue);font-size:12px}.note{margin:22px 4px 0;font-size:13px;color:var(--dim)}
+@media(max-width:780px){main{grid-template-columns:minmax(0,1fr);margin:18px auto;width:94%;gap:20px}nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}nav button{font-size:13px;white-space:normal;line-height:1.2;padding:8px;display:block;text-align:center;border:1px solid var(--line)}nav span,.minor{display:none}header{height:60px;padding:0 3vw}h1{margin-bottom:13px}}
+</style></head>
+<body><header><svg width="26" height="26" viewBox="0 0 20 20" aria-hidden="true"><path d="M0 0h10v10H0z" fill="#556"/><path d="M10 0h10v10H10zM0 10h10v10H0z" fill="#44aa55"/><path d="M10 10h10v10H10z" fill="#4455aa"/></svg><div class="logo">Kash.click</div><div class="minor">Commerçant</div><div class="right"><button id="theme">Mode sombre</button><button id="lang">English</button></div></header>
+<main><nav aria-label="Rapports"></nav><section><div class="kicker" id="status"></div><h1></h1>
+<iframe title="Aperçu du composant" sandbox="allow-scripts"></iframe>
+<div class="meta"><code></code><span id="hint"></span></div>
+<p class="note"></p>
+</section></main>
+<script>
+const samples=__REPORTS__;
+const html=__TEMPLATE__;
+const entries=[
+['timeline','timeline_sales','Évolution','Sales trend','Comment mes ventes ont-elles évolué sur deux semaines ?','How did sales change over two weeks?'],
+['overview','business_overview','Bilan quotidien','Daily overview','Quel est mon bilan de dimanche, caisse par caisse ?','How did each register perform on Sunday?'],
+['compare','sales_compare','Comparaison','Comparison','Que représente la hausse des ventes par rapport à la semaine précédente ?','How much did sales grow compared with the week before?'],
+['ranking','report_sales_breakdown','Classement','Ranking','Quels produits réalisent le plus de ventes ?','Which products generated the most sales?'],
+['stock','stock_recommendations','Stocks à surveiller','Stock watch','Quels articles ont atteint leur seuil de stock ?','Which items reached their stock threshold?'],
+['patterns','sales_patterns','Jours et heures','Days and hours','Quels jours et à quelles heures vend-on le plus ?','Which days and hours bring in the most sales?'],
+['changes','product_performance','Écarts par produit','Product changes','Quels produits ont le plus progressé ou reculé ?','Which products gained or lost the most?'],
+['vat','report_vat','TVA par taux','VAT by rate','Quelle TVA avons-nous collectée par taux ?','How much VAT was collected at each rate?'],
+['totals','sales_summary','Ventes et règlements','Sales and payments','Comment les ventes et les règlements se répartissent-ils ?','How are sales and payments distributed?']
+];
+const find=s=>document.querySelector(s), frame=find('iframe');
+let index=0, language=0, dark=false, ready=false;
+const tr=(a,b)=>language?b:a;
+const send=msg=>frame.contentWindow.postMessage({jsonrpc:'2.0',...msg},'*');
+const host=()=>({locale:tr('fr-FR','en-GB'),theme:dark?'dark':'light'});
+const show=()=>{
+  const entry=entries[index];
+  find('h1').textContent=entry[4+language];find('code').textContent=entry[1];
+  find('#hint').textContent=tr('Données fictives · Lecture seule','Sample data · Read only');
+  find('#status').textContent=tr('Aperçu interactif','Interactive preview')+'   /   '+String(index+1).padStart(2,'0')+' — 09';
+  find('.note').textContent=tr('Ce fichier ouvre le composant de la version locale avec des exemples de boulangerie. Les filtres agissent sur les données du rapport. Aucun compte ni réseau requis.','This file opens the local component using sample bakery reports. Filters work on the report data. No account or network is required.');
+  find('#theme').textContent=dark?tr('Mode clair','Light mode'):tr('Mode sombre','Dark mode');
+  find('#lang').textContent=tr('English','Français');document.documentElement.lang=tr('fr','en');
+  for(const [i,b] of Array.from(find('nav').children).entries()){b.lastChild.textContent=entries[i][2+language];b.setAttribute('aria-pressed',String(i===index));}
+  if(ready){send({method:'ui/notifications/tool-input',params:{arguments:{}}});send({method:'ui/notifications/tool-result',params:{structuredContent:samples[entry[0]],content:[]}});}
+};
+entries.forEach((s,i)=>{const b=document.createElement('button'),n=document.createElement('span');n.textContent=String(i+1).padStart(2,'0');b.append(n,document.createTextNode(''));b.onclick=()=>{index=i;show()};find('nav').append(b)});
+find('#theme').onclick=()=>{dark=!dark;document.documentElement.dataset.theme=host().theme;find('#theme').textContent=dark?tr('Mode clair','Light mode'):tr('Mode sombre','Dark mode');send({method:'ui/notifications/host-context-changed',params:host()})};
+find('#lang').onclick=()=>{language=1-language;send({method:'ui/notifications/host-context-changed',params:host()});show()};
+window.addEventListener('message',e=>{
+    if(e.source!==frame.contentWindow||e.data?.jsonrpc!=='2.0')return;
+    const m=e.data;
+    if(m.method==='ui/initialize')send({id:m.id,result:{protocolVersion:m.params.protocolVersion,hostInfo:{name:'Kash preview',version:'1'},hostCapabilities:{},hostContext:host()}});
+    if(m.method==='ui/notifications/initialized'){ready=true;show()}
+    if(m.method==='ui/notifications/size-changed'&&Number.isFinite(m.params.height))frame.style.height=Math.max(150,Math.min(2400,m.params.height+3))+'px';
+});
+show();frame.srcdoc=html;
+</script></body></html>

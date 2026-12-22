@@ -25,6 +25,8 @@ const analytics = {
 const scopes = ['catalog.read', 'sales.read', 'reports.read'];
 const widget = 'ui://kash-essentiel/dashboard-v1.html';
 const views = new Set(['business_overview', 'sales_compare', 'timeline_sales', 'stock_recommendations', 'report_sales_breakdown']);
+const fullWidget = 'ui://kash-click/merchant-dashboard-v1.html';
+const fullViews = new Set([...views, 'sales_patterns', 'product_performance', 'report_vat', 'sales_summary']);
 const publicReads = ['buyer_get_capabilities', 'search_shops', 'get_shop', 'get_shop_catalog', 'get_shop_product'];
 const legacy = '2025-11-25', modern = '2026-07-28';
 const clientInfo = { name: 'kash-availability', version: '1' };
@@ -80,12 +82,14 @@ function checkCatalog(profile, result, baseline) {
     const { tools, nextCursor } = result;
     const expected = baseline === '12' ? core : { ...core, ...analytics };
     const essential = profile === 'essential';
-    const count = essential ? Object.keys(expected).length : endpoints[profile][2];
+    const full = baseline === '17-ui+198' && profile === 'merchant';
+    const count = essential ? Object.keys(expected).length : full ? 198 : endpoints[profile][2];
     const names = tools?.map?.(tool => tool.name);
     requireValue(Array.isArray(names) && !nextCursor && names.length === count && new Set(names).size === count, 'tool_count');
     const anonymous = profile === 'nearby' || profile === 'buyer';
     if (anonymous) requireValue(exact(names, publicReads), 'public_catalog');
     if (essential) requireValue(exact(names, Object.keys(expected)), 'essential_catalog');
+    if (full) requireValue([...fullViews].every(n=>names.includes(n)), 'merchant_reports');
     let reads = 0;
     for (const t of tools) {
         requireValue(typeof t.name === 'string' && t.description && t.inputSchema, 'descriptor');
@@ -96,17 +100,28 @@ function checkCatalog(profile, result, baseline) {
         const schemes = t.securitySchemes;
         requireValue(Array.isArray(schemes) && schemes.length > 0
             && schemes.every(s => s.type === (anonymous ? 'noauth' : 'oauth2')), 'access_type');
+        if (full) {
+            const uri = fullViews.has(t.name) ? fullWidget : undefined;
+            requireValue(t._meta?.ui?.resourceUri === uri && t._meta?.['openai/outputTemplate'] === uri, 'merchant_widget');
+            if (uri) requireValue(a.readOnlyHint && !a.openWorldHint && exact(t._meta.ui.visibility, ['model']), 'merchant_effects');
+            if (Object.hasOwn(analytics,t.name)) {
+                for (const list of [schemes, t._meta?.securitySchemes]) {
+                    requireValue(list?.length === 1 && list[0].type === 'oauth2'
+                        && exact(list[0].scopes ?? [], analytics[t.name]), 'merchant_analytics_permissions');
+                }
+            }
+        }
         if (essential) {
             for (const list of [schemes, t._meta?.securitySchemes]) {
                 requireValue(list?.length === 1 && list[0].type === 'oauth2'
                     && exact(list[0].scopes ?? [], expected[t.name]), 'essential_permissions');
             }
-            const graphical = baseline === '17-ui' && views.has(t.name);
+            const graphical = baseline.startsWith('17-ui') && views.has(t.name);
             requireValue(t._meta?.ui?.resourceUri === (graphical ? widget : undefined)
                 && t._meta?.['openai/outputTemplate'] === (graphical ? widget : undefined), 'widget_binding');
         }
     }
-    requireValue(reads === (essential ? count : endpoints[profile][3]), 'read_count');
+    requireValue(reads === (essential ? count : full ? 121 : endpoints[profile][3]), 'read_count');
     return { tools: count, reads };
 }
 
@@ -127,12 +142,12 @@ async function checkResource(fetchImpl, url, profile) {
     if (profile === 'essential') requireValue(exact(doc.scopes_supported, scopes), 'resource_permissions');
 }
 
-async function checkWidget(fetchImpl) {
-    const { contents } = await discovery(fetchImpl, endpoints.essential[0], 'resources/read', { uri: widget });
+async function checkWidget(fetchImpl, profile, uri) {
+    const { contents } = await discovery(fetchImpl, endpoints[profile][0], 'resources/read', { uri });
     const view = contents?.[0];
     const ui = view?._meta?.ui;
-    requireValue(contents?.length === 1 && view.uri === widget && view.mimeType === 'text/html;profile=mcp-app'
-        && /^<!doctype html>/i.test(view.text) && ui?.domain === new URL(endpoints.essential[0]).origin
+    requireValue(contents?.length === 1 && view.uri === uri && view.mimeType === 'text/html;profile=mcp-app'
+        && /^<!doctype html>/i.test(view.text) && ui?.domain === new URL(endpoints[profile][0]).origin
         && ['connectDomains', 'resourceDomains', 'frameDomains'].every(k => exact(ui.csp?.[k], [])), 'widget');
 }
 
@@ -149,7 +164,7 @@ async function measure(profile, operation, run) {
 }
 
 export async function check(mode, baseline = '12', fetchImpl = fetch) {
-    requireValue(['availability', 'catalogues'].includes(mode) && ['12', '17', '17-ui'].includes(baseline), 'invalid_mode');
+    requireValue(['availability', 'catalogues'].includes(mode) && ['12', '17', '17-ui', '17-ui+198'].includes(baseline), 'invalid_mode');
     requireValue(process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0', 'tls_disabled');
     const rows = [];
     // One bounded request at a time. Never retry a failed probe inside the same run.
@@ -170,7 +185,8 @@ export async function check(mode, baseline = '12', fetchImpl = fetch) {
     }
     if (mode === 'catalogues') {
         rows.push(await measure('oauth', 'issuer', () => checkMetadata(fetchImpl)));
-        if (baseline === '17-ui') rows.push(await measure('essential', 'widget', () => checkWidget(fetchImpl)));
+        if (baseline.startsWith('17-ui')) rows.push(await measure('essential', 'widget', () => checkWidget(fetchImpl, 'essential', widget)));
+        if (baseline === '17-ui+198') rows.push(await measure('merchant', 'widget', () => checkWidget(fetchImpl, 'merchant', fullWidget)));
     }
     return { checked_at: new Date().toISOString(), mode, ...(mode === 'catalogues' && { baseline }),
         status: rows.every(row => row.status === 'ok') ? 'ok' : 'failed', checks: rows };

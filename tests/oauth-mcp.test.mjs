@@ -94,6 +94,9 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         order_list: ['sales.read'], order_get: ['sales.read'], payment_list: ['sales.read', 'payments.read'],
         receivable_list: ['sales.read', 'payments.read'], customer_statement: ['sales.read', 'payments.read', 'customers.read'],
         report_vat: ['reports.read'], report_sales_breakdown: ['reports.read'],
+        business_overview: ['reports.read'], sales_compare: ['reports.read'],
+        product_performance: ['reports.read'], sales_patterns: ['reports.read'],
+        stock_recommendations: ['catalog.read'],
         order_document_list: ['sales.read', 'invoices.read'], order_document_download: ['sales.read', 'invoices.read'],
     };
     const timelineCalls = [];
@@ -503,6 +506,17 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         const expectedToolCount = 87 + Object.keys(extensions).length + 1 + merchantCases.length + Object.keys(timelineScopes).length + materialAndExpenseTools.length
             + Object.keys(productionAndDispatchScopes).length + Object.keys(readScopes).length + Object.keys(agendaScopes).length;
         assert.equal(tools.length, expectedToolCount);
+        const attached = tools.filter(tool => tool._meta?.ui?.resourceUri);
+        assert.deepEqual(attached.map(tool => tool.name).sort(), [
+            'business_overview', 'product_performance', 'report_sales_breakdown', 'report_vat',
+            'sales_compare', 'sales_patterns', 'sales_summary', 'stock_recommendations', 'timeline_sales',
+        ]);
+        for (const tool of attached) {
+            assert.equal(tool.annotations.readOnlyHint, true, tool.name);
+            assert.deepEqual(tool._meta.ui.visibility, ['model'], tool.name);
+            assert.equal(tool._meta.ui.resourceUri, 'ui://kash-click/merchant-dashboard-v1.html', tool.name);
+            assert.equal(tool._meta['openai/outputTemplate'], tool._meta.ui.resourceUri, tool.name);
+        }
         for (const { name, scopes, key } of merchantCases) {
             const tool = tools.find(t => t.name === name);
             assert.deepEqual(tool?.securitySchemes, [{ type: 'oauth2', scopes }], name);
@@ -909,6 +923,8 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         assert.equal(resources.status, 200, await resources.clone().text());
         const pages = (await resources.json()).result.resources;
         assert.ok(pages.some(page => page.uri === 'kash://guide/start'));
+        assert.deepEqual(pages.filter(page => page.uri.startsWith('ui://')).map(page => page.uri),
+            ['ui://kash-click/merchant-dashboard-v1.html']);
         assert.ok(!pages.some(page => page.uri === 'kash://guide/application'));
         const reading = await request('resources/read', { uri: 'kash://guide/receiving' }, shopHeaders);
         assert.equal(reading.status, 200, await reading.clone().text());
@@ -1033,7 +1049,10 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools 
         const anonymous = await request('tools/call', { name: 'stock_receive', arguments: receiveArgs });
         assert.match(anonymous.headers.get('www-authenticate'), /scope="catalog.read catalog.write"/);
         const details = (await (await toolsCall('plu_get', { barcode: coffee.barcode })).json()).result;
-        assert.deepEqual(details.structuredContent, productDetails);
+        // The MCP adds a status while preserving the original quantity and every other lookup field.
+        assert.deepEqual(details.structuredContent, {
+            ...productDetails, data: { ...productDetails.data, stock_state: 'in_stock' },
+        });
         const received = (await (await toolsCall('stock_receive', receiveArgs)).json()).result;
         assert.deepEqual(received.structuredContent, receipt);
         assert.deepEqual(stockCalls.splice(0), [
