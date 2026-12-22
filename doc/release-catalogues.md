@@ -6,7 +6,7 @@ Cette branche construit quatre paquets à partir des mêmes sources TypeScript. 
 | --- | --- | --- | --- | --- |
 | merchant | https://mcp.kash.click/mcp | /mcp | 193 dont 116 | en |
 | merchant | https://mcp.kash.click/mcp/partner | /mcp/partner | 10 dont 7 | en |
-| essential | https://mcp-essentiel.kash.click/mcp | /mcp | 12 dont 12 | fr |
+| essential | https://mcp-essentiel.kash.click/mcp | /mcp | 17 dont 17 | fr |
 | buyer | https://mcp.kash.click/mcp/buyer | /mcp/buyer | 5 dont 5 | en |
 | nearby | https://nearby.kash.click/mcp | /mcp/nearby | 5 dont 5 | en |
 
@@ -41,9 +41,11 @@ Le fichier `SHA256SUMS` au niveau des paquets décrit les fichiers livrables ava
 
 ## Contrat et critères d’arrêt
 
-La [référence](../scripts/release/reference.json) a été relevée sur les cinq services le 21 décembre 2026 pour les protocoles `2025-11-25` et `2026-07-28`. Elle contient les noms et empreintes des définitions complètes, l’ordre des outils, les instructions, les capacités et les empreintes de chaque page de guide. Le contrôle échoue dès qu’un résultat diffère, y compris si un schéma, un droit ou une annotation change à nombre constant. Les 24 écritures retirées du catalogue hébergé sont également refusées par nom. Cette liste ne s’applique pas aux intégrations STDIO.
+La [référence](../scripts/release/reference.json) couvre les protocoles `2025-11-25` et `2026-07-28`. Elle conserve le relevé du 21 décembre 2026 pour les quatre autres accès et décrit la version locale à livrer pour Essentiel. Elle contient les noms et empreintes des définitions complètes, l’ordre des outils, les instructions, les capacités et les empreintes de chaque page de guide. Le contrôle échoue dès qu’un résultat diffère, y compris si un schéma, un droit ou une annotation change à nombre constant. Les 24 écritures retirées du catalogue hébergé sont également refusées par nom. Cette liste ne s’applique pas aux intégrations STDIO.
 
-Le contrôle par défaut est local. Pour comparer à nouveau les cinq services publics, utiliser séparément `npm run release:check -- --public`. Seuls la découverte et les guides publics sont lus. Aucun appel de type `tools/call`, aucun envoi d’identifiant, aucune modification de l’état distant. Un dernier argument facultatif permet d’écrire un nouveau relevé local dans un fichier inexistant. Ne jamais actualiser la référence automatiquement. Examiner l’écart par profil, puis faire valider les changements fonctionnels avant de modifier les attentes et leurs tests.
+Essentiel expose une seule ressource publique, `ui://kash-essentiel/dashboard-v1.html`. Le contrôle vérifie que seuls `business_overview`, `sales_compare`, `timeline_sales`, `report_sales_breakdown` et `stock_recommendations` la déclarent dans `_meta.ui.resourceUri` et `_meta["openai/outputTemplate"]`. Ces cinq outils conservent leurs droits OAuth et leur invocation est réservée au modèle. Le HTML est commun à toutes les boutiques. Le composant reçoit les données par le résultat authentifié de l’outil. Le contrôle vérifie le type `text/html;profile=mcp-app`, le domaine et les listes vides de domaines externes autorisés. La clé `widgets` contient l’empreinte du HTML et de ses métadonnées, séparément des empreintes des guides dans `guides`.
+
+Le contrôle par défaut est local. Pour comparer à nouveau les cinq services publics, utiliser séparément `npm run release:check -- --public`. Le contrôle lit la découverte, les guides publics et le modèle HTML statique, sans appel de type `tools/call`, sans envoi d’identifiant et sans modification de l’état distant. Il signalera un écart tant que la version publique d’Essentiel diffère de la version à livrer. Un dernier argument facultatif permet d’écrire un nouveau relevé local dans un fichier inexistant. Ne jamais actualiser la référence automatiquement. Examiner l’écart par profil, puis faire valider les changements fonctionnels avant de modifier les attentes et leurs tests.
 
 ## Configuration et reprise
 

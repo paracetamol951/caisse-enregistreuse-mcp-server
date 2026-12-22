@@ -1,5 +1,7 @@
 import { requestBudget, type Limits } from './requestBudget.js';
-import { essentialClients, essentialInstructions, essentialResource, essentialScope, essentialScopes, essentialTools } from './kashEssential.js';
+import { analyticsScopes, essentialClients, essentialInstructions, essentialResource, essentialScope, essentialScopes, essentialTools } from './kashEssential.js';
+import { registerEssentialAnalytics } from '../tools/essentialAnalytics.js';
+import { essentialWidgetUri, registerEssentialWidget, registerModernEssentialWidget, withEssentialWidget } from './essentialWidgetResource.js';
 import { merchantToolMetadata } from './merchantToolMetadata.js';
 import { readJson } from '../support/responseBody.js';
 import { version } from '../runtime.js';
@@ -118,13 +120,17 @@ function parseBearer(auth: string | undefined, partner: boolean): string | undef
     if (/^[a-f0-9]{80}$/i.test(token) || /^mcp2_[a-f0-9]{80}$/.test(token)) return token;
 }
 
-function requestedScopes(messages: unknown[], partner: boolean): string[] {
+function requestedScopes(messages: unknown[], partner: boolean, essential: boolean): string[] {
     const scopes = new Set<string>();
     for (const message of messages) {
         const call = message as { method?: unknown; params?: { name?: unknown; arguments?: unknown } } | null;
         if (call?.method !== 'tools/call' || typeof call.params?.name !== 'string') continue;
         if (partner) {
             for (const scope of partnerApplicationToolScopes(call.params.name)) scopes.add(scope);
+            continue;
+        }
+        if (essential && Object.hasOwn(analyticsScopes, call.params.name)) {
+            scopes.add(analyticsScopes[call.params.name as keyof typeof analyticsScopes]);
             continue;
         }
         for (const scope of kashOAuthToolScopes(call.params.name, call.params.arguments)) scopes.add(scope);
@@ -147,7 +153,10 @@ function withSecuritySchemes<Tool extends { _meta?: Record<string, unknown> }>(t
 }
 
 function discoveryTools(tools: ListToolsResult['tools'], partner: boolean, essential: boolean) {
-    return tools.map(tool => withSecuritySchemes(partner ? tool : merchantToolMetadata(tool, essential)));
+    return tools.map(tool => {
+        const descriptor = partner ? tool : merchantToolMetadata(tool, essential);
+        return withSecuritySchemes(essential ? withEssentialWidget(descriptor) : descriptor);
+    });
 }
 
 class KashMcpLegacyTransport extends StreamableHTTPServerTransport {
@@ -213,15 +222,15 @@ async function serveModernMcp(
     registry: () => McpServer, list: ListTools, req: Request, res: Response, profile: GuideProfile, essential: boolean
 ): Promise<void> {
     let listed = false;
-    const pages = essential ? undefined : guidePages(profile);
     const handler = createMcpHandler(() => {
         const info = essential ? { ...serverInfo, name: 'kash-essentiel' }
             : profile === 'partner' ? { ...serverInfo, name: 'kash-partner-application' } : serverInfo;
         const server = new Server(info, {
-            capabilities: pages ? { tools: {}, resources: {} } : { tools: {} },
+            capabilities: { tools: {}, resources: {} },
             instructions: essential ? essentialInstructions() : guideInstructions(profile),
         });
-        if (pages) registerModernGuidePages(server, pages);
+        if (essential) registerModernEssentialWidget(server);
+        else registerModernGuidePages(server, guidePages(profile));
         server.setRequestHandler('tools/list', async ({ params }) => {
             const result: unknown = await list(params?.cursor);
             if (!isSpecType.ListToolsResult(result)) throw new Error('Invalid Kash tool list');
@@ -330,12 +339,13 @@ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boo
         const protectedIndex = messages.findIndex(message => {
             const { method, params } = (message ?? {}) as { method?: unknown; params?: { uri?: unknown } };
             if (method === 'resources/read') {
-                return essential || typeof params?.uri !== 'string' || !publicGuideUris[profile].has(params.uri);
+                if (essential) return params?.uri !== essentialWidgetUri;
+                return typeof params?.uri !== 'string' || !publicGuideUris[profile].has(params.uri);
             }
             return typeof method === 'string' && !discoveryMethods.has(method)
                 && !(modern && method === 'server/discover');
         });
-        const scopes = requestedScopes(messages, partner);
+        const scopes = requestedScopes(messages, partner, essential);
         if (essential && (scopes.some(scope => !essentialScope(scope)) || messages.some(message => {
             const call = message as { method?: string; params?: { name?: string } } | null;
             return call?.method === 'tools/call' && !essentialTools.has(call.params?.name ?? '');
@@ -407,6 +417,7 @@ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boo
                 if (essential) {
                     registerOAuthTimelineTools(server, options);
                     registerKashOAuthWorkerTools(server, options);
+                    registerEssentialAnalytics(server, options);
                 }
             } else {
                 registerMerchantTools(server, authorization, challenge);
@@ -451,7 +462,8 @@ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boo
         if (!partner && mode === 'paged' && Array.isArray(req.body)) {
             server.server.setRequestHandler(ListToolsRequestSchema, ({ params }) => list(params?.cursor));
         }
-        if (!essential) registerGuide(server, profile);
+        if (essential) registerEssentialWidget(server);
+        else registerGuide(server, profile);
         const listRequestIds = new Set<RequestId>();
         for (const message of messages) {
             if (isJSONRPCRequest(message) && message.method === 'tools/list') listRequestIds.add(message.id);

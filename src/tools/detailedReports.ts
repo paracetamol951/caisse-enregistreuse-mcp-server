@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { definePartnerTool, partnerPagination, partnerPaging } from '../support/partnerDomainTools.js';
+import { withProductNames } from '../support/essentialReads.js';
 
 // The HTTP API builds the exclusive upper bound from the day after "to".
 const day = z.iso.date().refine(value => value >= '1000-01-01' && value < '9999-12-31');
@@ -37,6 +38,7 @@ const sales = {
     summary: summary.extend({ axis, top: top.nullable(), group_count: count, totals: z.object(saleAmounts) }),
     pagination: partnerPagination,
 };
+export const essentialSales = { ...sales, summary: sales.summary.extend({ axis: essentialAxis }) };
 const errorMessages = {
     invalid_cursor: 'Reuse the cursor with the same report filters or start a fresh report.',
     invalid_parameter: 'Check the business dates, cash register ID and report options.',
@@ -44,7 +46,7 @@ const errorMessages = {
 };
 const invalidPeriod = { error: 'Select 1 to 360 consecutive business dates, including both endpoints.' };
 
-function validPeriod(from: string, to: string) {
+export function validReportPeriod(from: string, to: string) {
     // ISO dates here denote business days, independent of DST or the server time zone.
     return from <= to && Date.parse(to) - Date.parse(from) < 360 * 86400000;
 }
@@ -53,7 +55,7 @@ export const detailedReportTools = [
     definePartnerTool('report_vat', 'Review VAT by rate',
         'Read signed VAT totals and bases for inclusive business dates. Check summary.complete, unallocated rows and the rounding adjustment before interpreting historical totals.',
         ['reports.read'], dates, vat, ({ from, to, cashRegisterID }) => {
-            if (!validPeriod(from, to)) return invalidPeriod;
+            if (!validReportPeriod(from, to)) return invalidPeriod;
             return { path: '/reports/vat', query: { from, to, cash_register_id: cashRegisterID }, errorMessages };
         }, { strict: true }),
     definePartnerTool('report_sales_breakdown', 'Break down sales by business dimension',
@@ -63,11 +65,20 @@ export const detailedReportTools = [
             top: top.optional().describe('Return at most this many groups ranked by net sales, across all pages.'),
             ...partnerPaging,
         }, sales, ({ from, to, cashRegisterID, axis, top, ...page }) => {
-            if (!validPeriod(from, to)) return invalidPeriod;
+            if (!validReportPeriod(from, to)) return invalidPeriod;
             return { path: '/reports/sales-breakdown', query: { from, to, cash_register_id: cashRegisterID, axis, top }, page, errorMessages };
         }, { strict: true, essential: {
             description: 'Group net sales by product, department, channel or local hour. Check completeness and follow next_cursor for more groups.',
             input: { axis: essentialAxis },
-            output: { ...sales, summary: sales.summary.extend({ axis: essentialAxis }) },
+            output: essentialSales,
+            view: {
+                output: { ...essentialSales, data: z.array(sales.data.element.extend({
+                    product_name: z.string().nullable().optional(),
+                })).max(200) },
+                async render(report, read) {
+                    const { summary, data } = report as z.infer<z.ZodObject<typeof essentialSales>>;
+                    return summary.axis === 'product' ? { ...report, data: await withProductNames(data, read) } : report;
+                },
+            },
         } }),
 ];

@@ -3,6 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { KashOAuthGrant } from '../support/kashOAuthTools.js';
+import { validReportPeriod } from './detailedReports.js';
 
 export const salesSummaryToolName = 'sales_summary';
 export const invoiceDocumentsToolName = 'list_invoice_documents';
@@ -30,7 +31,7 @@ const salesMeasures = {
     sale_count: z.number().int().nonnegative(),
     refund_count: z.number().int().nonnegative(),
 };
-const salesOutput = z.object({
+export const salesOutput = z.object({
     currency: z.string().regex(/^[A-Z]{3}$/),
     timezone: z.string(),
     period: z.object({ from: businessDate, to: businessDate, start_at: z.string(), end_at_exclusive: z.string() }),
@@ -130,7 +131,7 @@ async function requestRead(
     }
 }
 
-function registerPartnerReadTools(server: McpServer, run: RunRead, oauth: boolean, enabledTools?: ReadonlySet<string>): void {
+function registerPartnerReadTools(server: McpServer, run: RunRead, oauth: boolean, enabledTools?: ReadonlySet<string>, essential = false): void {
     const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
     const security = (scope: ReadScope) => oauth ? { _meta: { securitySchemes: [{ type: 'oauth2', scopes: [scope] }] } } : {};
     if (enabledTools && !enabledTools.has(salesSummaryToolName)) return;
@@ -146,7 +147,9 @@ function registerPartnerReadTools(server: McpServer, run: RunRead, oauth: boolea
         query: { from, to, ...(cash_register_id === undefined ? {} : { cash_register_id: String(cash_register_id) }) },
         output: salesOutput,
     }, salesSummaryScope));
-    sales.inputSchema = salesInput;
+    sales.inputSchema = essential ? salesInput.refine(({ from, to }) =>
+        from >= '1000-01-01' && to < '9999-12-31' && validReportPeriod(from, to),
+        'Select 1 to 360 consecutive business dates, including both endpoints.') : salesInput;
 
     if (enabledTools && !enabledTools.has(invoiceDocumentsToolName)) return;
     const invoice = server.registerTool(invoiceDocumentsToolName, {
@@ -162,7 +165,8 @@ function registerPartnerReadTools(server: McpServer, run: RunRead, oauth: boolea
 
 export function registerOAuthPartnerReadTools(
     server: McpServer,
-    { grant, issuer, serviceToken, challenge, enabledTools }: {
+    { grant, issuer, serviceToken, challenge, enabledTools, essential }: {
+        essential?: boolean;
         enabledTools?: ReadonlySet<string>;
         grant?: KashOAuthGrant;
         issuer: string;
@@ -180,7 +184,7 @@ export function registerOAuthPartnerReadTools(
             Authorization: 'Bearer ' + serviceToken,
             'X-Kash-Mcp-Token-Ref': grant.tokenRef,
         }, reconnect);
-    }, true, enabledTools);
+    }, true, enabledTools, essential);
 }
 
 export function registerStdioPartnerReadTools(server: McpServer): boolean {

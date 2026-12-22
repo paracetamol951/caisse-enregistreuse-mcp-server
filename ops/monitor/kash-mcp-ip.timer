@@ -1,0 +1,11 @@
+[Unit]
+Description=Kash MCP daily OpenAI OAuth range comparison
+
+[Timer]
+OnCalendar=*-*-* 06:20:00 UTC
+Persistent=yes
+RandomizedDelaySec=600s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

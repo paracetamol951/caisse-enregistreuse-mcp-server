@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { stockState, withStockState } from '../support/essentialReads.js';
 import {
     definePartnerTool, partnerIdempotencyKey, registerOAuthPartnerTools,
     registerStdioPartnerTools, type PartnerOAuthOptions,
@@ -60,6 +61,10 @@ const reads = [
         }, { strict: true, essential: {
             description: 'Read one product by ID, barcode or internal reference. Stock is null when tracking is disabled and -1 for an untracked product.',
             output: { data: product.omit({ buyingPrice: true }) },
+            view: {
+                output: { data: product.omit({ buyingPrice: true }).extend({ stock_state: stockState.optional() }) },
+                render({ data }) { return { data: withStockState(data as Record<string, unknown>, 'stock') }; },
+            },
         } }),
     ...inventoryTools,
 ];

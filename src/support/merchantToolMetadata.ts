@@ -1,6 +1,6 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { getLang } from '../i18n/index.js';
-import { essentialFrenchMetadata } from './kashEssential.js';
+import { essentialToolMetadata } from './kashEssential.js';
 import { merchantConfirmationFields } from './merchantConfirmationHelp.js';
 import { merchantDateHelp } from './merchantDateHelp.js';
 
@@ -270,26 +270,13 @@ function merchantInputSchema({ name, inputSchema }: Tool, fr: boolean, fields?: 
     return { ...inputSchema, properties };
 }
 
-// Essential has its own fields and scopes. Preserve its two English overrides
-// and use the read-only tool's own description for all its other operations.
-const essentialDescriptions: Readonly<Record<string, string>> = {
-    order_list: "Find orders in the connected shop, including archived orders. Filters include invoice, customer, product, payment and date.",
-    data_list_pending_orders: "List pending orders without customer IDs or notes, in JSON, CSV or HTML.",
-};
-
 export function merchantToolMetadata(tool: Tool, essential = false): Tool {
     const fr = getLang() === 'fr';
-    const localized = essential && fr ? essentialFrenchMetadata(tool.name) : undefined;
-    if (localized) {
-        const [title, description] = localized;
-        return { ...tool, title, description, annotations: { ...tool.annotations, title } };
-    }
-    const dates = essential ? undefined : merchantDateHelp(tool.name, fr);
-    const description = essential
-        ? essentialDescriptions[tool.name] ?? tool.description
-        : dates?.description ?? (fr ? french[tool.name] : undefined) ?? descriptions[tool.name] ?? tool.description;
+    if (essential) return essentialToolMetadata(tool, fr);
+    const dates = merchantDateHelp(tool.name, fr);
+    const description = dates?.description ?? (fr ? french[tool.name] : undefined) ?? descriptions[tool.name] ?? tool.description;
     return {
-        ...tool, description, inputSchema: essential ? tool.inputSchema : merchantInputSchema(tool, fr, dates?.fields),
+        ...tool, description, inputSchema: merchantInputSchema(tool, fr, dates?.fields),
         annotations: { ...tool.annotations, title: tool.annotations?.title ?? tool.title },
     };
 }

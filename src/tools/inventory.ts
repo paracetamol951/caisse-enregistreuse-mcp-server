@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { stockState, withStockState } from '../support/essentialReads.js';
 import { definePartnerTool, partnerPagination, partnerPaging } from '../support/partnerDomainTools.js';
 
 const positive = z.number().int().positive();
@@ -85,6 +86,13 @@ export const inventoryTools = [
             input: { fields: z.array(essentialProduct.keyof()).min(1).max(Object.keys(essentialProduct.shape).length)
                 .refine(keys => keys.length === new Set(keys).size, 'Select each field only once.').optional() },
             output: page(essentialProduct.partial().extend({ id: positive })),
+            view: {
+                output: page(essentialProduct.partial().extend({ id: positive, stock_state: stockState.optional() })),
+                render(page) {
+                    const rows = page.data as Record<string, unknown>[];
+                    return { ...page, data: rows.map(row => withStockState(row, 'stock_quantity')) };
+                },
+            },
         } }),
     definePartnerTool('inventory_balances', 'Read current Kash product stock',
         'Read current quantities, tracking, alerts and the version of each balance. Optionally include outstanding quantities from purchase orders separately.',

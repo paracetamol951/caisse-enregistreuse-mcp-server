@@ -517,52 +517,68 @@
   },
   "essential": {
     "2025-11-25": {
-      "count": 12,
-      "reads": 12,
-      "digest": "4d2b9abe5e8ec6091853474433916c98d555fbb191c79e7fbac37d6fa6a93f01",
+      "count": 17,
+      "reads": 17,
+      "digest": "29e5a1a7934e04a53241f66dad0b66bb744f32e8d026b2f8e79cf674d051ec85",
       "byName": {
-        "shop_get_capabilities": "fd26dc408ff2fca72a7198ad44a76e81a55413cdaabd66a47a789f1a9be0ec51",
-        "order_list": "30c0cfccddeb4e499d79e8003373a6b147b443ac5e5c341438cd9c7dc9412aca",
+        "shop_get_capabilities": "ec44b506efe5a374af944fea50b9c51db2b495b3c0d977786edbf3d8394123d9",
+        "order_list": "b39978642d2ddb0e04914a9b47634b63f858bca3cc43303f46936acc67cd3563",
         "order_get": "873d428c7725af553e7c3892cad6583819d480e7739cc15781f9b17e7808f72f",
-        "report_vat": "82a5bc2c9ddcc0481e47027d56431f54a6df351b79b8d5663ce3cccff54dbb93",
-        "report_sales_breakdown": "c6c2566ccb42f448247c16b05e3e3bfeabfa5e6bb31d94bb72f7f89a83d40d54",
-        "plu_get": "619a69a681060275ae019117b5e1d9158224e416684f947b4bae3142bf6cfdd5",
-        "product_list": "caecfc22b9fa5ecfe73592dd4206ccbca8f78a0b8665aaee6ae9fc7f4c00fcb7",
-        "inventory_balances": "c45b04aa71ce255e251adff2af8c45679a3a7f10ab04e9a0969d252ea40babce",
-        "sales_summary": "5c25c18a72cd2ae7da7b8fba72eefce94695cd0fd203c6eb56f290408c2a5e42",
-        "timeline_sales": "a8aa5502a2c05e4bb3f0ca9465a5db335921aceb7d5edde495ab999c7cd38f69",
-        "timeline_get_range": "d0332233b7d873ce6e88a74fba1dcd816f1c4afe9908b772ed648e60cd0d4ed0",
-        "data_list_pending_orders": "d94b8e53c71a83fa9f1fe451c915d3b160668fc328e0f7e540417ef51384dd0c"
+        "report_vat": "a30e5aac385c7d1e21dd639d10cb236df3a80d31b928d57fe4a906cf26c2a9ba",
+        "report_sales_breakdown": "e6ef0d74a7b104c1e3e36a087584f561feb574391bdc58c53d702d6cd5f0732d",
+        "plu_get": "baf422d62a0a143da51727f3e16b6183943fdac7e13bf2ec707e31e001554e4e",
+        "product_list": "52dce7a9b1443d015dbae6032fdd3b8e88fc28b7b803808aa6f0a91aa02a7e20",
+        "inventory_balances": "5ac4c559af60a5674582ea806784320e235a00af56e2187a102a72c21ddbabac",
+        "sales_summary": "9b46571b129f50013e04aa938a406e001cbcd3d2e5ed8d61f58ca1980894c0ab",
+        "timeline_sales": "e0954118f41ba1a959cb1a00ca4786b7d3f1a693183383d5afc93f0182934798",
+        "timeline_get_range": "01bedb62801cd56518e628a75c3dd81c5ee7e591fcadeff2b0aedfac34178792",
+        "data_list_pending_orders": "d94b8e53c71a83fa9f1fe451c915d3b160668fc328e0f7e540417ef51384dd0c",
+        "business_overview": "f718b7a8918ae6ed6ef500209a47a6cdd265bf509235d5ba97eff9643f80d889",
+        "sales_compare": "95118d34d7989ba6998591de387cad9a2e86ad59695e5f223686b4c987f55ef5",
+        "product_performance": "4417bd0877051a9004ea0691ea41dc418124e7b31b5ac112fb1bf6f7c2c90f4c",
+        "stock_recommendations": "d64c4800bcd29c0d5dd56810884fcbe424769d146de53ea6d49a441979142886",
+        "sales_patterns": "f61c329eae254a413144233d9baec45f7aba376c69d9f0722536daf1b651e504"
       },
       "server": {
         "name": "kash-essentiel",
         "version": "1.0.0-rc.1"
       },
-      "capabilities": "46f63fd549bb6c2798199069f8f6ed94023dd8adca19f886f85548b0ed21ae06",
-      "instructions": "99470c430bace86a19dd9fb5a12834e34eeaf4d7675b07b11d7452ec43232fe1",
-      "guides": {}
+      "capabilities": "24f20363577ea13f724a66ccedfa718c33034d171335ca43003119ff6cbf9f8b",
+      "instructions": "26666ec1011e88a78acce586160318b5c0c61f95cdce9956f1d70d0c21e8eceb",
+      "guides": {},
+      "widgets": {
+        "ui://kash-essentiel/dashboard-v1.html": "fc5187dd247a5c8383fb525575215c3134eba32d45ff4e00a147209a91bdd6ed"
+      }
     },
     "2026-07-28": {
-      "count": 12,
-      "reads": 12,
-      "digest": "47bd90fac8712c8a55a52f234055d6d4c67fa17723c718e64897bc746180fd69",
+      "count": 17,
+      "reads": 17,
+      "digest": "134b02161bba22b83e0640915e52b3ada1a9212a302e5f9bc8be690cfdce1749",
       "byName": {
-        "shop_get_capabilities": "bb474766ee033f9c8698aca8ccd7e2e18d7a1b72878719d933e9ca40bb4eedfd",
-        "order_list": "bafad1d101a7f086d2171ce8b8f68e828b1ed0a33dc2f5c8a9498642ee8f39b6",
+        "shop_get_capabilities": "80d568feeea8e25a1f963731f80593691f1ad63aad32684b0a57e1e6a56b6c88",
+        "order_list": "ce26207d7b1dc461e9a80757c91a07a1d654ed2ed881aae7dd70531ba8494ce1",
         "order_get": "0297298d351496e66b5b098d3d548dea45939d7be5f5146a924fec277b3923bc",
-        "report_vat": "4a5984d2045fb5edaeb2650ad00509036b640b14f98f09538e2082d07a94e34f",
-        "report_sales_breakdown": "0efc967b709c3a9a1522218fe519732f3a2d685c4eafd414cdef3c130d1e1296",
-        "plu_get": "000c56894c9a5164f630aed52aa4662760a45a05fbf950fd9a414dc649b4bdb8",
-        "product_list": "0a364b6139c50dbb7c3d606a995f80c4eab59ab7cceac5f2520d4affc6884844",
-        "inventory_balances": "0491e60373e3e8ace7679cf8e1d52c9953f16ffd71cf2335b62c8b82cbece8cb",
-        "sales_summary": "0da851bb1fc3199b29f4ae9054271299a9c4f864d104d03e361c23b4af420ac8",
-        "timeline_sales": "d86c238589fecbf6d8ce2109558de967a68f53197955cb84b6948959a497223a",
-        "timeline_get_range": "f32b79e8c154b96f7ccd7f735dd8b7a3906b18279e20b914a8f61a246bfe5746",
-        "data_list_pending_orders": "800c86a6cff3531a5fbee077de2c2b18c68d04268e0dc7087a511ff4554d62db"
+        "report_vat": "52183c0104d7063f9a7d67c5740e8b87513094d1ce94d616e41535816d3bc7de",
+        "report_sales_breakdown": "a4c75d79428b1b27a21fa7974ceb323f4c69402482eb29217a21ad40478706f2",
+        "plu_get": "98724a5b30540ee6411b9c9cf3d6a5af8d16fe1ced95584d304107fdaed3572d",
+        "product_list": "93d72a1cf6415be5b19c1feb689df04b5e81b646e96870af6d6f275bd3668df4",
+        "inventory_balances": "3a7cc960381d4cd781f2f4e599aa8e293589e239e452c814822b915b9d256127",
+        "sales_summary": "ee38859ffafbf4123ffcfcf2c88d92bb22e54830c9b6ef81dd6f840096378204",
+        "timeline_sales": "07426eed76a1a738f754a84c866d1047235f021526e5d3f00a18a155236cc0b0",
+        "timeline_get_range": "c286bb6238601dcbdd65508782db776b3231b37bc38c550de340d9c72808cc93",
+        "data_list_pending_orders": "800c86a6cff3531a5fbee077de2c2b18c68d04268e0dc7087a511ff4554d62db",
+        "business_overview": "cfec5aab53832d0e6b5242de852f4b4368de9902bf2df668c3356397cf6b3b62",
+        "sales_compare": "862f4ed98c096be065ca4f3c384013570f045d2556383ed365d6e21ab49a75f0",
+        "product_performance": "c5b99a64f69fb2bc7d210447dbf8a60f4fa2036f8ea40268c59f3089ab7dc1b7",
+        "stock_recommendations": "942d59edb04d68883be1046ea7f3e7b0a9c0d7883dcf7ea89d6196141117df31",
+        "sales_patterns": "26207d5b9f27f4f622312585634def3f69627ed5fc74125ec5eff5cd0c19b963"
       },
-      "capabilities": "ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019",
-      "instructions": "99470c430bace86a19dd9fb5a12834e34eeaf4d7675b07b11d7452ec43232fe1",
-      "guides": {}
+      "capabilities": "5f7916f8e80fc926d9da07e2036e9a9e37d5080bf3ceecd511fe41b4c5083244",
+      "instructions": "26666ec1011e88a78acce586160318b5c0c61f95cdce9956f1d70d0c21e8eceb",
+      "guides": {},
+      "widgets": {
+        "ui://kash-essentiel/dashboard-v1.html": "fc5187dd247a5c8383fb525575215c3134eba32d45ff4e00a147209a91bdd6ed"
+      }
     }
   },
   "buyer": {

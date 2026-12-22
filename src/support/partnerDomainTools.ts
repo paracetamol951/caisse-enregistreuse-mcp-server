@@ -3,6 +3,9 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { KashOAuthGrant } from './kashOAuthTools.js';
+import { essentialRegisterAlias } from './kashEssential.js';
+import { productLabels, type ReadProductLabels } from './essentialReads.js';
+import { getLang } from '../i18n/index.js';
 
 export const partnerCursor = z.string().regex(/^[A-Za-z0-9_-]{1,1500}\.[A-Za-z0-9_-]{43}$/);
 export const partnerPaging = {
@@ -56,12 +59,17 @@ export type PartnerOAuthOptions = {
     enabledTools?: ReadonlySet<string>;
     essential?: boolean;
 };
-type PartnerTool = {
+export type PartnerTool = {
     name: string;
     scopes: readonly string[];
     register(server: McpServer, resolve: ResolveConnection, oauth: boolean, unavailable: string, essential?: boolean): void;
 };
 const serviceUnavailable = 'The Kash partner service is temporarily unavailable.';
+
+type EssentialView = {
+    output: z.ZodRawShape;
+    render(data: Record<string, unknown>, read?: ReadProductLabels): Record<string, unknown> | Promise<Record<string, unknown>>;
+};
 
 export function withReplayNotice(result: CallToolResult, replayed: boolean): CallToolResult {
     if (!replayed || result.isError) return result;
@@ -94,11 +102,12 @@ const errorMessages: Record<number, string> = {
     429: 'Kash is receiving too many requests. Retry later.',
 };
 
-async function callPartner(
+export async function callPartner(
     connection: PartnerConnection,
     request: PartnerRequest,
     output: z.ZodObject,
     unavailable: string,
+    timeoutMs = 15000,
 ): Promise<CallToolResult> {
     try {
         const url = new URL('/api/partner/v1' + request.path, connection.base);
@@ -128,7 +137,7 @@ async function callPartner(
             headers,
             body,
             redirect: 'error',
-            signal: AbortSignal.timeout(15000),
+            signal: AbortSignal.timeout(timeoutMs),
         });
         if (connection.oauthScopes && request.query?.delivery === 'browser'
             && response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -198,6 +207,7 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
             omit?: readonly (keyof I & string)[];
             input?: Partial<Record<keyof I, z.ZodType>>;
             output?: z.ZodRawShape;
+            view?: EssentialView;
         };
         oauthReplayKey?: boolean;
         oauthInput?: Partial<Record<keyof I | 'confirmed', z.ZodType>>;
@@ -222,11 +232,13 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
         register(server: McpServer, resolve: ResolveConnection, oauth: boolean, unavailable: string, limited = false) {
             if (limited && mutation) throw new Error('Cannot register a mutation on Kash Essentiel');
             const profile = limited ? essential : undefined;
+            const alias = limited ? essentialRegisterAlias(name) : undefined;
             const keyed = oauth && oauthReplayKey;
             const shape = { ...input, ...(oauth ? oauthInput : {}), ...profile?.input,
                 ...(keyed ? { idempotency_key: partnerIdempotencyKey.min(16) } : {}) };
             if (oauth && oauthOmit) for (const key of oauthOmit) delete shape[key];
             if (profile?.omit) for (const key of profile.omit) delete shape[key];
+            if (alias) Object.assign(shape, { cash_register_id: shape[alias] });
             const responseSchema = profile?.output ? z.object(profile.output) : oauth ? hostedSchema : outputSchema;
             // A stale client must never have a different write silently accepted.
             const inputSchema = limited || strict || (oauth && mutation) ? z.strictObject(shape) : z.object(shape);
@@ -234,7 +246,7 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
                 title,
                 description: profile?.description ?? description,
                 inputSchema: shape as z.ZodRawShape,
-                outputSchema: profile?.output ?? (oauth && oauthOutput ? oauthOutput : output),
+                outputSchema: profile?.view?.output ?? profile?.output ?? (oauth && oauthOutput ? oauthOutput : output),
                 annotations: {
                     readOnlyHint: !mutation, destructiveHint: destructive ?? mutation, idempotentHint: keyed || idempotent, openWorldHint: openWorld,
                 },
@@ -244,13 +256,33 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
                 if (connection.isError) return connection;
                 // The hosted replay key travels only in the HTTP header, never in the JSON body.
                 const { idempotency_key, ...params } = args;
-                const plan = request((keyed ? params : args) as z.infer<z.ZodObject<I>>, oauth ? connection.base : undefined);
+                let values = keyed ? params : args;
+                if (alias && args.cash_register_id !== undefined) {
+                    if (args[alias] !== undefined && args[alias] !== args.cash_register_id) {
+                        return toolError(getLang() === 'fr' ? 'Caisses différentes. Utiliser uniquement cash_register_id.'
+                            : 'Conflicting registers. Use only cash_register_id.');
+                    }
+                    const { cash_register_id, ...rest } = args;
+                    values = { ...rest, [alias]: cash_register_id };
+                }
+                const plan = request(values as z.infer<z.ZodObject<I>>, oauth ? connection.base : undefined);
                 if ('error' in plan) return toolError(plan.error);
                 if (keyed) {
                     plan.idempotencyKey = idempotency_key as string;
                     plan.captureReplay = 'notice';
                 }
-                return callPartner(connection, plan, responseSchema, unavailable);
+                const result = await callPartner(connection, plan, responseSchema, unavailable);
+                if (!profile?.view || result.isError || !result.structuredContent) return result;
+                const read: ReadProductLabels | undefined = name === 'report_sales_breakdown' && plan.query?.axis === 'product'
+                    && connection.oauthScopes?.has('catalog.read') ? async id => {
+                    // This optional lookup must not hold up an otherwise successful report.
+                    const labels = await callPartner(connection, {
+                        path: '/products', query: { id, fields: 'id,name,short_name' }, page: { limit: id ? 1 : 200 },
+                    }, productLabels, unavailable, 2500);
+                    return labels.isError ? undefined : labels.structuredContent as z.infer<typeof productLabels>;
+                } : undefined;
+                const data = await profile.view.render(result.structuredContent, read);
+                return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
             });
             tool.inputSchema = inputSchema;
         },

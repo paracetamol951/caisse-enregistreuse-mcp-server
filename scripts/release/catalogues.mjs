@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 export const profiles = {
     merchant: { runtime: 'merchant', route: '/mcp', url: 'https://mcp.kash.click/mcp', count: 193, reads: 116 },
     partner: { runtime: 'merchant', route: '/mcp/partner', url: 'https://mcp.kash.click/mcp/partner', count: 10, reads: 7 },
-    essential: { runtime: 'essential', route: '/mcp', url: 'https://mcp-essentiel.kash.click/mcp', count: 12, reads: 12 },
+    essential: { runtime: 'essential', route: '/mcp', url: 'https://mcp-essentiel.kash.click/mcp', count: 17, reads: 17 },
     buyer: { runtime: 'buyer', route: '/mcp/buyer', url: 'https://mcp.kash.click/mcp/buyer', count: 5, reads: 5 },
     nearby: { runtime: 'nearby', route: '/mcp/nearby', url: 'https://nearby.kash.click/mcp', count: 5, reads: 5 },
 };
@@ -17,6 +17,8 @@ const retired = new Set([
     'variation_choice_edit', 'variation_delete', 'variation_edit', 'vat_add', 'vat_delete', 'vat_edit',
 ]);
 export const protocols = ['2025-11-25', '2026-07-28'];
+const widgetUri = 'ui://kash-essentiel/dashboard-v1.html';
+const widgetTools = new Set(['business_overview', 'sales_compare', 'stock_recommendations', 'timeline_sales', 'report_sales_breakdown']);
 const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const clientInfo = { name: 'kash-release-check', version: '1.0.0' };
 export const reference = () => JSON.parse(readFileSync(new URL('./reference.json', import.meta.url), 'utf8'));
@@ -74,12 +76,38 @@ export function inspectTools(name, tools) {
                     assert(['sales.read', 'reports.read', 'catalog.read'].includes(scope), t.name + ' ' + scope);
                 }
             }
+            const view = widgetTools.has(t.name);
+            assert.deepEqual(t._meta?.ui, view ? { resourceUri: widgetUri, visibility: ['model'] } : undefined, t.name + ' UI');
+            assert.equal(t._meta?.['openai/outputTemplate'], view ? widgetUri : undefined, t.name + ' template');
+            if (view) assert.deepEqual(t._meta.securitySchemes, t.securitySchemes, t.name + ' widget access');
         }
         byName[t.name] = sha(t);
+    }
+    if (name === 'essential') {
+        for (const tool of widgetTools) assert(Object.hasOwn(byName, tool), 'Missing widget tool ' + tool);
     }
     assert.equal(tools.length, count, name + ' count');
     assert.equal(read, reads, name + ' reads');
     return { count, reads, digest: sha(tools), byName };
+}
+
+async function inspectWidget(rpc, pages) {
+    assert.deepEqual(pages.map(page => page.uri), [widgetUri], 'Expected only the Essentiel dashboard');
+    const [page] = pages;
+    assert.equal(page.mimeType, 'text/html;profile=mcp-app');
+    const { contents } = await rpc('resources/read', { uri: widgetUri });
+    assert.equal(contents.length, 1);
+    const [widget] = contents;
+    assert.equal(widget.uri, widgetUri);
+    assert.equal(widget.mimeType, page.mimeType);
+    assert.match(widget.text, /^<!doctype html>/i);
+    assert.deepEqual(widget._meta, page._meta);
+    const domain = new URL(profiles.essential.url).origin;
+    assert.deepEqual(widget._meta.ui, { domain, prefersBorder: true,
+        csp: { connectDomains: [], resourceDomains: [], frameDomains: [] } });
+    assert.equal(widget._meta['openai/widgetDomain'], domain);
+    assert.deepEqual(widget._meta['openai/widgetCSP'], { connect_domains: [], resource_domains: [], frame_domains: [] });
+    return { [widgetUri]: sha([page, contents]) };
 }
 
 export async function inspect(name, base, version) {
@@ -94,19 +122,25 @@ export async function inspect(name, base, version) {
     assert(!list.nextCursor, name + ' should fit in one page');
     const catalog = inspectTools(name, list.tools);
     const guides = {};
+    let widgets;
+    if (name === 'essential') assert(info.capabilities?.resources, 'Missing Essentiel UI capability');
     if (info.capabilities?.resources) {
         const pages = await rpc('resources/list');
         assert(!pages.nextCursor, name + ' resources paginated');
-        for (const page of pages.resources) {
-            assert.match(page.uri, /^kash:\/\/guide\/[a-z-]+$/);
-            assert(!Object.hasOwn(guides, page.uri), 'duplicate guide ' + page.uri);
-            const { contents } = await rpc('resources/read', { uri: page.uri });
-            assert(contents?.length && contents[0].uri === page.uri && contents[0].text?.trim(), page.uri);
-            guides[page.uri] = sha([page, contents]);
+        if (name === 'essential') {
+            widgets = await inspectWidget(rpc, pages.resources);
+        } else {
+            for (const page of pages.resources) {
+                assert.match(page.uri, /^kash:\/\/guide\/[a-z-]+$/);
+                assert(!Object.hasOwn(guides, page.uri), 'duplicate guide ' + page.uri);
+                const { contents } = await rpc('resources/read', { uri: page.uri });
+                assert(contents?.length && contents[0].uri === page.uri && contents[0].text?.trim(), page.uri);
+                guides[page.uri] = sha([page, contents]);
+            }
         }
     }
     return { ...catalog, ...(modern ? {} : { server: info.serverInfo }),
-        capabilities: sha(info.capabilities), instructions: sha(info.instructions ?? ''), guides };
+        capabilities: sha(info.capabilities), instructions: sha(info.instructions ?? ''), guides, ...(widgets && { widgets }) };
 }
 
 export function verify(actual, expected) {
@@ -130,7 +164,7 @@ export async function capture(bases = null) {
             try {
                 const data = await inspect(name, base, version);
                 output[name][version] = data;
-                console.error(name, version, data.count, 'tools,', Object.keys(data.guides).length, 'guides');
+                console.error(name, version, data.count, 'tools,', Object.keys(data.guides).length, 'guides' + (data.widgets ? ', 1 widget' : ''));
             } catch (e) { throw new Error(name + ' ' + version + ': ' + e.message, { cause: e }); }
         }
     }

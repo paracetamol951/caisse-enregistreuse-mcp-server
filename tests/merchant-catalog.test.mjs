@@ -159,7 +159,7 @@ function checkDateHelp(tools, lang) {
     assert.match(field('timeline_create_event', 'occurred_at'), /Unix/);
 }
 
-test('Merchant date help leaves the shared schema and Essential discovery untouched', () => {
+test('Merchant and Essential publish inclusive dates on independent copies of the shared schema', () => {
     const source = { name: 'sales_summary', description: 'Original', inputSchema: {
         type: 'object', properties: { from: { type: 'string', description: 'Shared' }, to: { type: 'string' } },
         required: ['from', 'to'],
@@ -168,7 +168,12 @@ test('Merchant date help leaves the shared schema and Essential discovery untouc
     const hosted = merchantToolMetadata(source);
     assert.match(hosted.inputSchema.properties.to.description, /360/);
     assert.deepEqual(source, original);
-    assert.deepEqual(merchantToolMetadata(source, true).inputSchema, original.inputSchema);
+    const essential = merchantToolMetadata(source, true);
+    assert.match(essential.inputSchema.properties.to.description, /360/);
+    assert.match(essential.inputSchema.properties.to.description, /from=2026-11-25.*to=2026-11-25/);
+    assert.deepEqual(essential.inputSchema.required, original.inputSchema.required);
+    assert.notStrictEqual(essential.inputSchema.properties.to, hosted.inputSchema.properties.to);
+    assert.deepEqual(source, original);
 });
 
 function checkConfirmationHelp(tools, lang, english) {
@@ -355,6 +360,12 @@ function checkTool(t) {
     assert.equal(output.type, 'object', name);
     checkSchema(input, name, true);
     checkSchema(output, name, false);
+    if (['order_list', 'timeline_sales', 'report_vat', 'report_sales_breakdown'].includes(name)) {
+        assert.equal(input.properties.cash_register_id, undefined, name);
+    }
+    if (['product_list', 'plu_get', 'report_sales_breakdown'].includes(name)) {
+        assert.doesNotMatch(JSON.stringify(output), /"stock_state"|"product_name"/, name);
+    }
     assert.deepEqual(t._meta?.securitySchemes, securitySchemes, name);
     assert.ok(securitySchemes?.length, name);
     const alternatives = securitySchemes.map(s => {
