@@ -4,11 +4,27 @@ import test from 'node:test';
 import express from 'express';
 import { mountKashEssentialMcp, mountKashOAuthMcp } from '../src/support/kashOAuthMcp.ts';
 import { essentialWidgetHtml } from '../src/resources/essentialWidget.ts';
+import { withEssentialWidget } from '../src/support/essentialWidgetResource.ts';
 import { protocols, rpc } from './buyer-http.mjs';
 
 const uri = 'ui://kash-essentiel/dashboard-v1.html';
-const views = ['business_overview', 'report_sales_breakdown', 'sales_compare', 'stock_recommendations', 'timeline_sales'];
+const views = ['business_overview', 'product_performance', 'report_sales_breakdown', 'report_vat',
+    'sales_compare', 'sales_patterns', 'sales_summary', 'stock_recommendations', 'timeline_sales'];
 const service = 'test-service'.repeat(5);
+
+test('Essentiel only binds local, read-only reports, never the merchant seller view', () => {
+    for (const name of views) {
+        const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+        for (const change of [{ readOnlyHint: false }, { destructiveHint: true }, { openWorldHint: true },
+            { destructiveHint: undefined }, { openWorldHint: undefined }]) {
+            assert.throws(() => withEssentialWidget({ name, annotations: { ...annotations, ...change } }), /read-only/);
+        }
+    }
+    assert.doesNotMatch(essentialWidgetHtml, /sellerView|Ventes par vendeur|Sales by seller/);
+    for (const title of ['Évolution par produit', 'Activité par jour et par heure', 'TVA par taux', 'Ventes et règlements']) {
+        assert.ok(essentialWidgetHtml.includes(title), title);
+    }
+});
 
 for (const version of protocols) {
     test('Kash Essentiel exposes one static widget without granting access to shop data over ' + version, async t => {
@@ -45,7 +61,11 @@ for (const version of protocols) {
         for (const { name, _meta, securitySchemes } of tools) {
             assert.deepEqual(_meta.securitySchemes, securitySchemes);
             assert.equal(_meta['openai/outputTemplate'], views.includes(name) ? uri : undefined);
-            if (views.includes(name)) assert.deepEqual(_meta.ui, { resourceUri: uri, visibility: ['model'] });
+            if (views.includes(name)) {
+                assert.deepEqual(_meta.ui, { resourceUri: uri, visibility: ['model'] });
+                assert.deepEqual(securitySchemes, [{ type: 'oauth2',
+                    scopes: [name === 'stock_recommendations' ? 'catalog.read' : 'reports.read'] }]);
+            }
         }
         const { resources } = await read('resources/list');
         assert.deepEqual(resources.map(resource => resource.uri), [uri]);
@@ -60,8 +80,8 @@ for (const version of protocols) {
         assert.equal(widget.text, essentialWidgetHtml);
         assert.ok(!JSON.stringify(widget).includes(service));
         assert.deepEqual(widget._meta, resources[0]._meta);
-        assert.equal(widget._meta.ui.domain, 'https://mcp-essentiel.kash.click');
-        assert.equal(widget._meta['openai/widgetDomain'], widget._meta.ui.domain);
+        assert.ok(!Object.hasOwn(widget._meta.ui, 'domain'));
+        assert.equal(widget._meta['openai/widgetDomain'], 'https://mcp-essentiel.kash.click');
         assert.deepEqual(widget._meta.ui.csp, { connectDomains: [], resourceDomains: [], frameDomains: [] });
         assert.deepEqual(widget._meta['openai/widgetCSP'], { connect_domains: [], resource_domains: [], frame_domains: [] });
 
