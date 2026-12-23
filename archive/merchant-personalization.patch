@@ -1,0 +1,750 @@
+diff --git a/ops/monitor/README.md b/ops/monitor/README.md
+index 4af6193844f266671725aaddafa22820a02215e3..58668609aa491c6dcb3a58374e0dc2daf001d136 100644
+--- a/ops/monitor/README.md
++++ b/ops/monitor/README.md
+@@ -25,6 +25,8 @@ La première référence est `12`. Le profil commerçant expose 193 outils, le p
+ 
+ Choisir explicitement le catalogue Essentiel attendu. Pour le lot 2 seul utiliser `17`. Pour les lots 2 et 3 utiliser `17-ui`. Cette dernière valeur vérifie les cinq déclarations de vue et la lecture du modèle HTML. Le contrôle ne bascule jamais automatiquement de 17 à 12. Il complète la comparaison exhaustive des contrats de livraison.
+ 
++Pour le mode `MCP_KASH_MERCHANT_CATALOG=personalized`, choisir `17-ui+personalized`. Le contrôle public vérifie le refus 401 de la liste sans connexion, l’adresse de découverte OAuth, les trois lectures demandées et la ressource graphique. Le décompte par boutique requiert un contrôle authentifié distinct. Les autres catalogues restent vérifiés.
++
+ En recette, la référence `17-ui+198` vérifie également les 198 outils du serveur commerçant, dont 121 lectures et neuf vues, ainsi que son modèle HTML distinct. Elle conserve les cinq vues d’Essentiel. Pour le serveur à 193 outils et Essentiel à 17 outils avec interface, garder `17-ui`. Ne changer la référence du suivi qu’au moment de la bascule correspondante. En cas de retour à la version à 193 outils, rétablir aussi `17-ui`.
+ 
+ ## Essais ponctuels
+diff --git a/ops/monitor/check.mjs b/ops/monitor/check.mjs
+index 830239fa8c113153e570be97370414b4e8143b63..fa328a7136daf593c334582f8998e479b9c28da2 100644
+--- a/ops/monitor/check.mjs
++++ b/ops/monitor/check.mjs
+@@ -38,10 +38,18 @@ function requireValue(ok, reason) {
+ const includes = (list, expected) => Array.isArray(list) && expected.every(item => list.includes(item));
+ const exact = (list, expected) => includes(list, expected) && list.length === expected.length;
+ 
+-async function getJson(fetchImpl, url, init, max) {
++async function getJson(fetchImpl, url, init, max, expectConsent = false) {
+     const response = await fetchImpl(url, { ...init, redirect: 'error', credentials: 'omit',
+         cache: 'no-store', signal: AbortSignal.timeout(8000) });
+     try {
++        if (expectConsent) {
++            const challenge = response.headers.get('www-authenticate') || '';
++            requireValue(!response.redirected && response.status === 401, 'consent_required');
++            requireValue(challenge.startsWith('Bearer resource_metadata="' +
++                new URL(url).origin + '/.well-known/oauth-protected-resource/mcp"')
++                && challenge.includes('scope="catalog.read sales.read reports.read"'), 'consent_challenge');
++            return { authorization: 'required' };
++        }
+         requireValue(response.status === 200, 'http_' + response.status);
+         requireValue(!response.redirected && /^application\/json(?:;|$)/i.test(response.headers.get('content-type') || ''), 'json_expected');
+         const parts = [];
+@@ -59,7 +67,7 @@ async function getJson(fetchImpl, url, init, max) {
+     }
+ }
+ 
+-async function discovery(fetchImpl, url, method, params = {}) {
++async function discovery(fetchImpl, url, method, params = {}, expectConsent = false) {
+     const version = method === 'initialize' ? legacy : modern;
+     const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': version };
+     if (version === modern) {
+@@ -72,7 +80,8 @@ async function discovery(fetchImpl, url, method, params = {}) {
+     }
+     const result = await getJson(fetchImpl, url, {
+         method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+-    }, method === 'tools/list' ? 1536 * 1024 : 128 * 1024);
++    }, method === 'tools/list' ? 1536 * 1024 : 128 * 1024, expectConsent);
++    if (expectConsent) return result;
+     requireValue(result.jsonrpc === '2.0' && result.id === 1 && result.result && !Object.hasOwn(result, 'error'),
+         result.error?.code === -32603 ? 'rpc_internal_error' : 'invalid_rpc');
+     return result.result;
+@@ -164,7 +173,7 @@ async function measure(profile, operation, run) {
+ }
+ 
+ export async function check(mode, baseline = '12', fetchImpl = fetch) {
+-    requireValue(['availability', 'catalogues'].includes(mode) && ['12', '17', '17-ui', '17-ui+198'].includes(baseline), 'invalid_mode');
++    requireValue(['availability', 'catalogues'].includes(mode) && ['12', '17', '17-ui', '17-ui+198', '17-ui+personalized'].includes(baseline), 'invalid_mode');
+     requireValue(process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0', 'tls_disabled');
+     const rows = [];
+     // One bounded request at a time. Never retry a failed probe inside the same run.
+@@ -177,7 +186,9 @@ export async function check(mode, baseline = '12', fetchImpl = fetch) {
+             }));
+         } else {
+             rows.push(await measure(profile, 'tools/list', async () =>
+-                checkCatalog(profile, await discovery(fetchImpl, url, 'tools/list'), baseline)));
++                baseline === '17-ui+personalized' && profile === 'merchant'
++                    ? discovery(fetchImpl, url, 'tools/list', {}, true)
++                    : checkCatalog(profile, await discovery(fetchImpl, url, 'tools/list'), baseline)));
+             if (['merchant', 'partner', 'essential'].includes(profile)) {
+                 rows.push(await measure(profile, 'resource', () => checkResource(fetchImpl, url, profile)));
+             }
+@@ -186,7 +197,7 @@ export async function check(mode, baseline = '12', fetchImpl = fetch) {
+     if (mode === 'catalogues') {
+         rows.push(await measure('oauth', 'issuer', () => checkMetadata(fetchImpl)));
+         if (baseline.startsWith('17-ui')) rows.push(await measure('essential', 'widget', () => checkWidget(fetchImpl, 'essential', widget)));
+-        if (baseline === '17-ui+198') rows.push(await measure('merchant', 'widget', () => checkWidget(fetchImpl, 'merchant', fullWidget)));
++        if (['17-ui+198', '17-ui+personalized'].includes(baseline)) rows.push(await measure('merchant', 'widget', () => checkWidget(fetchImpl, 'merchant', fullWidget)));
+     }
+     return { checked_at: new Date().toISOString(), mode, ...(mode === 'catalogues' && { baseline }),
+         status: rows.every(row => row.status === 'ok') ? 'ok' : 'failed', checks: rows };
+diff --git a/scripts/release/merchant-consent.mjs b/scripts/release/merchant-consent.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f0c86aae515db7f05e9d90c5b88eafe38a6e9d91
+--- /dev/null
++++ b/scripts/release/merchant-consent.mjs
+@@ -0,0 +1,59 @@
++// Generate a static consent index from the two reviewed merchant tools/list exports.
++// No network access. The module list is deliberate. A new tool must have a reviewed home.
++import assert from 'node:assert/strict';
++import { readFileSync, writeFileSync } from 'node:fs';
++export const topics = [
++    ["activity","Chiffre d’affaires et graphiques","Sales and charts","sales_summary timeline_sales timeline_get_range report_vat report_sales_breakdown business_overview sales_compare product_performance sales_patterns"],
++    ["inventory","Articles et niveaux de stock","Products and stock levels","plu_get product_list inventory_balances stock_recommendations"],
++    ["orders","Consultation des commandes","Order lookup","data_list_pending_orders order_list order_get"],
++    ["customers","Fiches clients","Customer records","customer_list customer_get customer_create customer_update"],
++    ["quotes","Devis et commandes","Quotes and orders","calculate_cart product_options order_create_json order_update order_line_remove order_transition order_draft_discard"],
++    ["products","Gestion des articles et des prix","Products and pricing","data_list_departments data_list_department_groups data_list_variations data_list_vats product_unit_list product_options product_dependencies product_create product_update product_archive"],
++    ["documents","Factures et envoi de documents","Invoices and document delivery","list_invoice_documents order_document_list order_document_download order_dispatch_preview order_dispatch document_dispatch_get"],
++    ["payments","Règlements, retours et créances","Payments, returns and receivables","data_list_payments_modes payment_list receivable_list customer_statement payment_get order_advance_record order_return_list order_return_preview order_return_create order_payment_preview order_payment_record"],
++    ["supply","Fournisseurs et commandes d’achat","Suppliers and purchasing","purchase_capabilities purchase_order_dispatch_preview purchase_order_dispatch purchase_order_reminder_list purchase_reminder_preview purchase_reminder_send purchase_dispatch_get supplier_import_preview purchase_order_list purchase_order_get purchase_order_create_draft purchase_order_replace_draft purchase_order_pdf purchase_order_mark_sent purchase_order_cancel purchase_order_close_remainder purchase_order_reopen_remainder supplier_list supplier_get supplier_create supplier_update supplier_archive supplier_restore supplier_product_list product_reorder_suggest"],
++    ["receipts","Réceptions de stock et lots","Stock receipts and lots","purchase_capabilities stock_receive purchase_order_list purchase_order_get purchase_order_receipt_preview purchase_order_receive purchase_direct_receive stock_receipt_list stock_receipt_get stock_receipt_correct stock_receipt_cancel purchase_stock_lot_list purchase_stock_valuation"],
++    ["manufacturing","Matières, recettes et fabrication","Materials, recipes and production","purchase_capabilities purchase_material_list purchase_material_get purchase_material_create purchase_material_update purchase_material_initialize purchase_material_value material_reorder_suggest production_recipe_list production_recipe_get production_recipe_create production_recipe_replace production_batch_list production_batch_get production_batch_preview production_batch_create production_batch_correct production_batch_cancel"],
++    ["expenses","Dépenses et justificatifs","Expenses and receipts","purchase_capabilities purchase_expense_list purchase_expense_get purchase_expense_create purchase_expense_mark_paid purchase_expense_attachment_get purchase_expense_attachment_add"],
++    ["loyalty","Fidélité, avantages et bons","Loyalty, discounts and vouchers","data_list_discounts coupon_check coupon_issue personal_voucher_list personal_voucher_quote personal_voucher_issue loyalty_get_program loyalty_get_account loyalty_list_movements loyalty_quote gift_card_check gift_card_list_movements"],
++    ["logistics","Préparation, boutique en ligne et livraisons","Preparation, online shop and delivery","data_list_delivery_men data_list_delivery_zones data_list_relay_points data_list_delivery_methods data_list_tables preparation_station_list preparation_order_list order_line_preparation_update courier_list delivery_list order_fulfillment_get order_fulfillment_update delivery_transition webshop_status_get webshop_opening_hours_get fulfillment_availability delivery_quote shipment_list order_shipment_get order_shipment_update"],
++    ["timeline","Événements de la frise","Timeline events","timeline_list_events timeline_get_event timeline_event_growth timeline_list_groups timeline_list_cash_registers timeline_create_event timeline_update_event timeline_archive_event timeline_restore_event timeline_create_group timeline_update_group timeline_archive_group"],
++    ["agenda","Agenda et rendez-vous","Calendar and appointments","agenda_service_list agenda_staff_list agenda_appointment_list agenda_appointment_get agenda_availability agenda_appointment_create agenda_appointment_update agenda_appointment_transition"],
++    ["mail","Messagerie","Mailbox","mailbox_get mailbox_list_messages mailbox_get_message mailbox_list_replies mailbox_open_attachment mailbox_list_folders mailbox_update_message mailbox_move_message mailbox_create_folder mailbox_rename_folder mailbox_delete_folder mailbox_request_send mailbox_request_reply"],
++    ["transfer","Imports et exports de fichiers","File imports and exports","export_sales_async export_data_async prepare_catalog_import prepare_customer_import confirm_catalog_import confirm_customer_import get_async_operation get_async_operation_result"],
++    ["settings","Paramètres, caisses et équipe","Settings, registers and staff","account_show_infos data_list_cashboxes data_list_users data_list_tables"],
++    ["legacy","Outils historiques pour les anciennes intégrations","Legacy integration tools","data_list_products client_add client_edit client_delete data_list_clients data_list_orders order_detail report_get order_create order_edit"],
++];
++export function consentIndex(fr, en) {
++    const groups = {}, tools = {};
++    const names = new Set(['shop_get_capabilities']);
++    for (const [id, label, title, list] of topics) {
++        const ids = list.split(' ');
++        assert.equal(new Set(ids).size, ids.length, id);
++        assert.ok(!Object.hasOwn(groups, id));
++        groups[id] = { fr: label, en: title, tools: ids };
++        for (const key of ids) names.add(key);
++    }
++    const keys = [...names].sort();
++    assert.deepEqual(keys, Object.keys(fr).sort());
++    assert.deepEqual(keys, Object.keys(en).sort());
++    for (const id of keys) {
++        const t = fr[id];
++        assert.equal(t.name, id);
++        assert.equal(en[id].name, id);
++        assert.equal(t.annotations.readOnlyHint, en[id].annotations.readOnlyHint);
++        assert.equal(typeof t.annotations.readOnlyHint, 'boolean');
++        assert.deepEqual(t.securitySchemes, en[id].securitySchemes);
++        assert.ok(t.securitySchemes.length && t.securitySchemes.every(s => s.type === 'oauth2' && Array.isArray(s.scopes)));
++        tools[id] = { fr: t.title, en: en[id].title, read: t.annotations.readOnlyHint,
++            scopes: t.securitySchemes.map(s => s.scopes) };
++    }
++    return { version: 1, groups, tools };
++}
++if (import.meta.main) {
++    const [, , file, destination] = process.argv;
++    const {fr, en} = JSON.parse(readFileSync(file, 'utf8'));
++    const index = consentIndex(fr, en);
++    writeFileSync(destination, JSON.stringify(index,null,2)+'\n');
++    console.log(Object.keys(index.groups).length, Object.keys(index.tools).length);
++}
+diff --git a/src/support/kashOAuthMcp.ts b/src/support/kashOAuthMcp.ts
+index f6eb5e427e0337310b91bf0ff1b5f42e6d166a7a..f0a234bdc4a551a64de2971b2709585e877a30e5 100644
+--- a/src/support/kashOAuthMcp.ts
++++ b/src/support/kashOAuthMcp.ts
+@@ -17,7 +17,9 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
+ import { isJSONRPCRequest, isJSONRPCResultResponse, ListToolsRequestSchema, ListToolsResultSchema, type ListToolsResult, type JSONRPCMessage, type RequestId } from '@modelcontextprotocol/sdk/types.js';
+ import { discoveryPage, importTrial, sendDiscovery, ToolDiscovery, trialCatalog } from './toolDiscovery.js';
+ import { z } from 'zod';
+-import { registerModernGuidePages } from './taskGuide.js';
++import { registerGuidePages, registerModernGuidePages, type TaskGuide } from './taskGuide.js';
++import { merchantCapabilities } from './merchantAvailability.js';
++import { merchantCatalogFor, personalGuide, type MerchantAccess } from './merchantAccess.js';
+ import { guideInstructions, guidePages, registerGuide, type GuideProfile } from '../resources/guide.js';
+ import { asyncOperationScopes, registerOAuthAsyncOperationTools } from '../tools/asyncOperations.js';
+ import { registerOAuthCartQuoteTool } from '../tools/cartQuote.js';
+@@ -73,6 +75,9 @@ const introspectionResponse = z.discriminatedUnion('active', [
+     z.object({
+         active: z.literal(true),
+         client_id: z.string().optional(),
++        // null = existing grant without a feature selection. Omission = earlier issuer.
++        tool_access: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,80}$/)).max(512)
++            .refine(ids => new Set(ids).size === ids.length).nullable().optional(),
+         iss: z.string(),
+         aud: z.string(),
+         scope: z.string(),
+@@ -121,6 +126,13 @@ function parseBearer(auth: string | undefined, partner: boolean): string | undef
+     if (/^[a-f0-9]{80}$/i.test(token) || /^mcp2_[a-f0-9]{80}$/.test(token)) return token;
+ }
+ 
++function selectedCalls(messages: unknown[], names: ReadonlySet<string>) {
++    return messages.every(message => {
++        const call = message as { method?: unknown; params?: { name?: unknown } } | null;
++        return call?.method !== 'tools/call' || (typeof call.params?.name === 'string' && names.has(call.params.name));
++    });
++}
++
+ function requestedScopes(messages: unknown[], partner: boolean, analytics: boolean): string[] {
+     const scopes = new Set<string>();
+     for (const message of messages) {
+@@ -221,7 +233,8 @@ async function serveLegacyDiscovery(req: Request, res: Response, list: ListTools
+ }
+ 
+ async function serveModernMcp(
+-    registry: () => McpServer, list: ListTools, req: Request, res: Response, profile: GuideProfile, essential: boolean
++    registry: () => McpServer, list: ListTools, req: Request, res: Response, profile: GuideProfile, essential: boolean,
++    guide?: TaskGuide
+ ): Promise<void> {
+     let listed = false;
+     const handler = createMcpHandler(() => {
+@@ -229,10 +242,10 @@ async function serveModernMcp(
+             : profile === 'partner' ? { ...serverInfo, name: 'kash-partner-application' } : serverInfo;
+         const server = new Server(info, {
+             capabilities: { tools: {}, resources: {} },
+-            instructions: essential ? essentialInstructions() : guideInstructions(profile),
++            instructions: guide?.instructions ?? (essential ? essentialInstructions() : guideInstructions(profile)),
+         });
+         if (essential) registerModernEssentialWidget(server);
+-        else registerModernGuidePages(server, guidePages(profile), profile !== 'partner' ? merchantDashboard : undefined);
++        else registerModernGuidePages(server, guide?.pages ?? guidePages(profile), profile !== 'partner' ? merchantDashboard : undefined);
+         server.setRequestHandler('tools/list', async ({ params }) => {
+             const result: unknown = await list(params?.cursor);
+             if (!isSpecType.ListToolsResult(result)) throw new Error('Invalid Kash tool list');
+@@ -269,12 +282,12 @@ export function mountKashEssentialMcp(app: Express, limits?: Limits, issuer = 'h
+ }
+ 
+ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boolean, essentialIssuer?: string): void {
+-    // The base mode applies to the deployment. Only the opt-in, time-limited
+-    // import trial below can vary a full tools/list response by shop.
++    // Static reference discovery is kept for compatibility. In personalized mode
++    // the client must connect before it can discover even the first page.
+     const mode = essential ? 'read-only' : process.env.MCP_KASH_MERCHANT_CATALOG ?? 'full';
+     const traceDiscovery = process.env.MCP_KASH_TRACE_DISCOVERY === '1';
+     const trial = process.env.MCP_KASH_IMPORT_TRIAL;
+-    if (!['full', 'paged', 'read-only'].includes(mode)) throw new Error('Invalid MCP_KASH_MERCHANT_CATALOG');
++    if (!['full', 'paged', 'read-only', 'personalized'].includes(mode)) throw new Error('Invalid MCP_KASH_MERCHANT_CATALOG');
+     const readOnlyTools = new Set(['shop_get_capabilities', 'product_list', 'inventory_balances',
+         'sales_summary', 'order_list', 'order_get']);
+     const budget = requestBudget(limits);
+@@ -357,7 +370,15 @@ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boo
+             res.status(403).json({ error: 'unsupported_operation' });
+             return;
+         }
++        const merchant = !partner && !essential;
++        const strict = merchant && mode === 'personalized';
+         const auth = req.get('Authorization');
++        if (merchant) res.vary('Authorization');
++        if (strict && !auth && messages.some(m => (m as { method?: string } | null)?.method === 'tools/list')) {
++            reject(401, ['catalog.read', 'sales.read', 'reports.read']);
++            return;
++        }
++        let access: MerchantAccess | undefined;
+         let grant: KashOAuthGrant | undefined;
+         let partnerEnvironment: 'test' | 'production' | undefined;
+         if (protectedIndex !== -1 || auth) {
+@@ -385,6 +406,20 @@ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boo
+                 reject(401, scopes, 'invalid_token');
+                 return;
+             }
++            if (merchant) {
++                if (strict && (authResult.tool_access === undefined || !authResult.shop_id)) {
++                    // A partially upgraded issuer must not be mistaken for an unrestricted grant.
++                    res.status(503).json({ error: 'temporarily_unavailable' });
++                    return;
++                }
++                access = { names: authResult.tool_access == null ? null : new Set(authResult.tool_access), scopes: granted };
++                // Reject the whole request before building a handler or executing an earlier
++                // batch item. A disabled feature is not a request for additional scopes.
++                if (access.names && !selectedCalls(messages, access.names)) {
++                    res.status(403).json({ error: 'tool_not_selected' });
++                    return;
++                }
++            }
+             // Use the issuer's client identity. ChatGPT handles scope challenges in the tool result.
+             if (!partner && authResult.client_id === claudeClientId && scopes.some(scope => !hasPartnerScope(granted, scope))) {
+                 reject(403, scopes, 'insufficient_scope');
+@@ -399,12 +434,13 @@ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boo
+             grant = { scopes: granted, tokenRef: authResult.token_ref, shopId: authResult.shop_id };
+         }
+ 
++        const guide = strict || access?.names ? personalGuide() : undefined;
+         function registry(authorization?: KashOAuthGrant): McpServer {
+             const info = essential ? { ...serverInfo, name: 'kash-essentiel' }
+                 : partner ? { ...serverInfo, name: 'kash-partner-application' } : serverInfo;
+             const server = new McpServer(info, {
+                 maxToolInputElements: toolElementLimit(messages, partner),
+-                instructions: essential ? essentialInstructions() : guideInstructions(profile),
++                instructions: guide?.instructions ?? (essential ? essentialInstructions() : guideInstructions(profile)),
+             });
+             if (partner) {
+                 registerHostedPartnerApplicationTools(server, {
+@@ -428,17 +464,47 @@ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boo
+             return server;
+         }
+ 
+-        const list: ListTools = async cursor => {
++        const baseList = async (upstreamCursor?: string) => {
+             const version = modern ? req.body?.params?._meta?.[PROTOCOL_VERSION_META_KEY] : req.get('MCP-Protocol-Version');
+-            const paged = !partner && mode === 'paged';
+-            const upstreamCursor = paged ? undefined : cursor;
+-            const catalog = await discovery.list(profile, modern, version, upstreamCursor, async () => {
++            return discovery.list(profile, modern, version, upstreamCursor, async () => {
+                 // A short-lived client only needs the validated catalogue. listTools()
+                 // would also compile output validators that disappear on client.close().
+                 const result = await callRegistry(registry(), client =>
+                     client.request({ method: 'tools/list', params: { cursor: upstreamCursor } }, ListToolsResultSchema));
+                 return { ...result, tools: discoveryTools(result.tools, partner, essential) };
+             });
++        };
++        const methods = messages.map(m => (m as { method?: string } | null)?.method);
++        if (access && grant && (strict || access.names) && (methods.includes('tools/list') || methods.includes('tools/call'))) {
++            // One fresh, private capability snapshot per HTTP request (also reused
++            // by the two capability tools). The catalogue cache holds no shop data.
++            try {
++                const state = await merchantCapabilities(issuer, serviceToken, grant);
++                access = { ...access, unavailable: state.unavailable };
++                grant.capabilities = state.response;
++            } catch (error) {
++                if (error instanceof KashReadError && error.status === 401) reject(401, scopes, 'invalid_token');
++                else res.status(503).json({ error: 'temporarily_unavailable' });
++                return;
++            }
++        }
++        if (access && grant && (access.names || strict) && methods.includes('tools/call')) {
++            // Validate against the same live tool definitions as discovery. Parameter-specific
++            // checks (costs, seller, payments, writes...) remain in the individual handlers.
++            const allowed = merchantCatalogFor(await baseList(), access);
++            grant.visibleTools = new Set(allowed.tools.map(t => t.name));
++            if ((access.names && !selectedCalls(messages, grant.visibleTools)) || messages.some(m => {
++                const call = m as { method?: string; params?: { name?: string } } | null;
++                return call?.method === 'tools/call' && access?.unavailable?.has(call.params?.name ?? '');
++            })) {
++                res.status(403).json({ error: 'tool_not_selected' });
++                return;
++            }
++        }
++        const list: ListTools = async cursor => {
++            const paged = !partner && mode === 'paged';
++            const base = await baseList(paged ? undefined : cursor);
++            const catalog = access ? merchantCatalogFor(base, access) : base;
+             const variant = trial && !partner && mode === 'full' && cursor === undefined && req.body?.method === 'tools/list'
+                 ? await importTrial(trial, grant?.shopId) : undefined;
+             const result = paged ? discoveryPage(catalog, cursor) : trialCatalog(catalog, variant, readOnlyTools);
+@@ -453,7 +519,7 @@ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boo
+             return result;
+         };
+         if (modern) {
+-            await serveModernMcp(() => registry(grant), list, req, res, profile, essential);
++            await serveModernMcp(() => registry(grant), list, req, res, profile, essential, guide);
+             return;
+         }
+         if (isJSONRPCRequest(req.body) && req.body.method === 'tools/list') {
+@@ -462,18 +528,19 @@ function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boo
+         }
+         // Keep the full per-request registry for ordinary calls and mixed JSON-RPC batches.
+         const server = registry(grant);
+-        if (!partner && mode === 'paged' && Array.isArray(req.body)) {
++        if (!partner && (access || mode === 'paged') && Array.isArray(req.body)) {
+             server.server.setRequestHandler(ListToolsRequestSchema, ({ params }) => list(params?.cursor));
+         }
+         if (essential) registerEssentialWidget(server);
+         else {
+-            registerGuide(server, profile);
++            if (guide) registerGuidePages(server, guide.pages);
++            else registerGuide(server, profile);
+             if (!essential && !partner) server.registerResource(merchantDashboard.name, merchantDashboardUri,
+                 merchantDashboard.metadata, merchantDashboard.read);
+         }
+         const listRequestIds = new Set<RequestId>();
+         for (const message of messages) {
+-            if (isJSONRPCRequest(message) && message.method === 'tools/list') listRequestIds.add(message.id);
++            if (!access && isJSONRPCRequest(message) && message.method === 'tools/list') listRequestIds.add(message.id);
+         }
+         const transport = new KashMcpLegacyTransport(listRequestIds, partner, essential);
+         await server.connect(transport);
+diff --git a/src/support/kashOAuthTools.ts b/src/support/kashOAuthTools.ts
+index 700c15fcf4e5e67f92cc9279d2b0ca27b5fb03e9..fdc6513197cf0fda8e88b5614699e086d2a2bfcb 100644
+--- a/src/support/kashOAuthTools.ts
++++ b/src/support/kashOAuthTools.ts
+@@ -109,6 +109,8 @@ export function kashOAuthToolScopes(name: string, args?: unknown): Scope[] {
+ }
+ 
+ export type KashOAuthGrant = {
++    visibleTools?: ReadonlySet<string>;
++    capabilities?: import('./merchantAvailability.js').MerchantCapabilities;
+     scopes: ReadonlySet<string>;
+     shopId?: string;
+     tokenRef: string;
+diff --git a/src/support/merchantAccess.ts b/src/support/merchantAccess.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8e6138c24f310b07cbfc6cc641c0634aea768e47
+--- /dev/null
++++ b/src/support/merchantAccess.ts
+@@ -0,0 +1,37 @@
++import type { ListToolsResult } from '@modelcontextprotocol/sdk/types.js';
++import { hasPartnerScope } from './partnerDomainTools.js';
++import type { TaskGuide } from './taskGuide.js';
++
++// Built per HTTP request from introspection. Never put this in ToolDiscovery's cache.
++export type MerchantAccess = {
++    readonly names: ReadonlySet<string> | null;
++    readonly scopes: ReadonlySet<string>;
++    readonly unavailable?: ReadonlySet<string>;
++};
++
++export function visibleMerchantTool(tool: ListToolsResult['tools'][number], access: MerchantAccess): boolean {
++    if (access.unavailable?.has(tool.name) || (access.names && !access.names.has(tool.name))) return false;
++    const alternatives = tool._meta?.securitySchemes;
++    // Alternatives are OR. All scopes in a single alternative are required.
++    // Only the two capability probes may have no mandatory scope.
++    return Array.isArray(alternatives) && alternatives.some(s =>
++        s?.type === 'oauth2' && Array.isArray(s.scopes)
++        && (s.scopes.length > 0 || ['shop_get_capabilities', 'purchase_capabilities'].includes(tool.name))
++        && s.scopes.every((scope: unknown) => typeof scope === 'string' && hasPartnerScope(access.scopes, scope)));
++}
++
++export function merchantCatalogFor(catalog: ListToolsResult, access: MerchantAccess): ListToolsResult {
++    return { ...catalog, tools: catalog.tools.filter(tool => visibleMerchantTool(tool, access)) };
++}
++
++// The public 23-page index references every tool. A connected user gets a short
++// neutral page instead, so removed tools are not suggested by the instructions.
++export function personalGuide(): TaskGuide {
++    const fr = process.env.MCP_LANG === 'fr';
++    const title = fr ? 'Mes outils Kash' : 'My Kash tools';
++    const instructions = fr
++        ? 'Kash.click · Utiliser uniquement les outils disponibles dans tools/list pour cette boutique. Confirmer toute modification ou tout envoi. Les graphiques accompagnent les rapports compatibles. Ne pas les reproduire. Pour changer les fonctionnalités, renouveler le consentement dans Kash.'
++        : 'Kash.click · Use only the tools available in tools/list for this shop. Confirm changes and sends. Supported reports already include a chart. Do not duplicate it. To change features, review consent again in Kash.';
++    return { instructions, pages: [{ uri: 'kash://guide/start', name: 'kash-guide-start',
++        description: title, mimeType: 'text/markdown', text: '# ' + title + '\n\n' + instructions }] };
++}
+diff --git a/src/support/merchantAvailability.ts b/src/support/merchantAvailability.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9790659fc6b9fb5c54ef742da6b246de03c87088
+--- /dev/null
++++ b/src/support/merchantAvailability.ts
+@@ -0,0 +1,44 @@
++import { z } from 'zod';
++import { callPartnerRead, KashReadError } from './partnerReadTransport.js';
++import type { KashOAuthGrant } from './kashOAuthTools.js';
++
++const summary = z.object({
++    actions: z.array(z.string()), unavailable: z.record(z.string(), z.string()),
++}).passthrough();
++const envelope = z.object({ data: summary.extend({
++    shop_id: z.string(), profile: z.literal('merchant_mcp'), purchases: summary.nullable(),
++}) });
++export type MerchantCapabilities = z.infer<typeof envelope>;
++
++// The capabilities endpoint knows about shop options, operator restrictions and
++// installed modules. It covers only part of the MCP (e.g. not composite reports).
++// A negative decision removes the entire tool unless it concerns a single option.
++export async function merchantCapabilities(issuer: string, serviceToken: string, grant: KashOAuthGrant) {
++    if (!grant.shopId) throw new KashReadError(503);
++    const raw = await callPartnerRead(issuer, grant.shopId, { path: '/capabilities' }, url => fetch(url, {
++        method: 'GET', redirect: 'error', signal: AbortSignal.timeout(8000),
++        headers: { Authorization: 'Bearer ' + serviceToken, 'X-Kash-Mcp-Token-Ref': grant.tokenRef,
++            Accept: 'application/json' },
++    }));
++    const response = envelope.parse(raw);
++    if (response.data.shop_id !== grant.shopId) throw new KashReadError(503);
++    const unavailable = new Set([...Object.keys(response.data.unavailable),
++        ...Object.keys(response.data.purchases?.unavailable ?? {})].filter(name => !name.includes('.')));
++    if (!response.data.purchases) unavailable.add('purchase_capabilities');
++    return { response, unavailable };
++}
++
++// Limit both the human-readable and structured answers to the same selection.
++// Keep restrictions on optional arguments of a visible action, e.g. order_get.documents.
++export function restrictCapabilities(payload: Record<string, unknown>, visible: ReadonlySet<string>) {
++    const matches = (action: string) => visible.has(action.split('.')[0]);
++    const filter = (value: unknown) => {
++        const data = summary.parse(value);
++        return { ...data, actions: data.actions.filter(matches),
++            unavailable: Object.fromEntries(Object.entries(data.unavailable).filter(([key]) => matches(key))) };
++    };
++    const data = filter(payload.data);
++    if ('purchases' in data) data.purchases = visible.has('purchase_capabilities') && data.purchases
++        ? filter(data.purchases) : null;
++    return { ...payload, data };
++}
+diff --git a/src/support/partnerDomainTools.ts b/src/support/partnerDomainTools.ts
+index 67a485cc4d8137eba14d5ebc62450c15b3bbee67..75a6af23e44c47c21196ed5275c489f52b933fb4 100644
+--- a/src/support/partnerDomainTools.ts
++++ b/src/support/partnerDomainTools.ts
+@@ -3,6 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+ import { z } from 'zod';
+ import type { KashOAuthGrant } from './kashOAuthTools.js';
++import { restrictCapabilities } from './merchantAvailability.js';
+ import { essentialRegisterAlias } from './kashEssential.js';
+ import { productLabels, type ReadProductLabels } from './essentialReads.js';
+ import { getLang } from '../i18n/index.js';
+@@ -44,6 +45,8 @@ export type PartnerConnection = {
+     base: string;
+     shopId: string;
+     oauthScopes?: ReadonlySet<string>;
++    visibleTools?: ReadonlySet<string>;
++    capabilities?: KashOAuthGrant['capabilities'];
+     headers: Record<string, string>;
+     onUnauthorized?: () => ErrorResult;
+     onFailure?: (status: number, code: unknown) => ErrorResult;
+@@ -276,6 +279,15 @@ export function definePartnerTool<S extends string, I extends z.ZodRawShape, O e
+                     plan.idempotencyKey = idempotency_key as string;
+                     plan.captureReplay = 'notice';
+                 }
++                if (connection.visibleTools && connection.capabilities &&
++                    (name === 'shop_get_capabilities' || name === 'purchase_capabilities')) {
++                    const source = name === 'shop_get_capabilities' ? connection.capabilities
++                        : { data: connection.capabilities.data.purchases };
++                    const parsed = responseSchema.safeParse(source);
++                    if (!parsed.success) return toolError(unavailable);
++                    const data = restrictCapabilities(parsed.data, connection.visibleTools);
++                    return { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
++                }
+                 const result = await callPartner(connection, plan, responseSchema, unavailable);
+                 if (!view || result.isError || !result.structuredContent) return result;
+                 const read: ReadProductLabels | undefined = name === 'report_sales_breakdown' && plan.query?.axis === 'product'
+@@ -319,6 +331,7 @@ export function registerOAuthPartnerTools(
+                 base: issuer,
+                 shopId: grant.shopId,
+                 oauthScopes: grant.scopes,
++                visibleTools: grant.visibleTools, capabilities: grant.capabilities,
+                 headers: {
+                     Authorization: 'Bearer ' + serviceToken, 'X-Kash-Mcp-Token-Ref': grant.tokenRef,
+                     ...(receiptWrites.has(tool.name) && args && typeof args === 'object'
+diff --git a/tests/discovery-isolation.test.mjs b/tests/discovery-isolation.test.mjs
+index 2f90b448dbbe44c3cb13bad3ea5eed8a2a2d35a7..63e900b6148e9de79eb6863f8ad37f7b42376b54 100644
+--- a/tests/discovery-isolation.test.mjs
++++ b/tests/discovery-isolation.test.mjs
+@@ -4,8 +4,8 @@ import { test } from 'node:test';
+ import express from 'express';
+ import { mountKashOAuthMcp } from '../src/support/kashOAuthMcp.ts';
+ 
+-for (const version of ['2025-11-25', '2026-07-28']) {
+-    test('OAuth discovery isolates catalogs, grants and shops over ' + version, async t => {
++for (const version of ['2025-11-25', '2026-07-28']) for (const mode of ['full', 'personalized', 'paged']) {
++    test('OAuth discovery isolates catalogs, grants and shops over ' + version + ' / ' + mode, async t => {
+         const issuer = 'https://issuer.example';
+         const resource = 'https://mcp.example/mcp';
+         const serviceToken = 's'.repeat(64);
+@@ -18,6 +18,7 @@ for (const version of ['2025-11-25', '2026-07-28']) {
+             [partner, { shop_id: '71933', token_ref: 'f'.repeat(64), scope: 'catalog.read' }],
+         ]);
+         const env = {
++            MCP_KASH_MERCHANT_CATALOG: mode,
+             MCP_KASH_OAUTH_ISSUER: issuer,
+             MCP_KASH_OAUTH_RESOURCE: resource,
+             MCP_KASH_OAUTH_SERVICE_TOKEN: serviceToken,
+@@ -33,6 +34,8 @@ for (const version of ['2025-11-25', '2026-07-28']) {
+ 
+         const localFetch = globalThis.fetch;
+         const reads = [];
++        const disabled = {};
++        let otherShop = false;
+         t.mock.method(globalThis, 'fetch', async (input, options) => {
+             const url = new URL(input);
+             assert.equal(url.origin, issuer);
+@@ -48,6 +51,15 @@ for (const version of ['2025-11-25', '2026-07-28']) {
+                     exp: Math.floor(Date.now() / 1000) + 3600, ...grant,
+                 });
+             }
++            if (url.pathname === '/api/partner/v1/capabilities') {
++                const shop = url.searchParams.get('shop_id');
++                assert.ok([...grants.values()].some(g => g.token_ref === headers.get('X-Kash-Mcp-Token-Ref') && g.shop_id === shop));
++                return Response.json({data:{shop_id:otherShop ? '999' : shop, profile:'merchant_mcp',
++                    name:'Fixture', currency:'EUR', siret:null, timezone:'Europe/Paris', business_day:'2026-11-01',
++                    opening_time:'07:00', scopes:['catalog.read'], options:{}, limits:{page:200},
++                    actions:['shop_get_capabilities','data_list_products','product_list','product_update'],
++                    unavailable:{'product_list.buying_price':'insufficient_scope', ...disabled}, purchases:null}});
++            }
+             assert.equal(url.pathname, '/api/partner/v1/products');
+             const shop = url.searchParams.get('shop_id');
+             reads.push([shop, headers.get('X-Kash-Mcp-Token-Ref')]);
+@@ -64,9 +76,10 @@ for (const version of ['2025-11-25', '2026-07-28']) {
+         await once(server, 'listening');
+         const base = 'http://127.0.0.1:' + server.address().port + '/mcp';
+         let serial = 0;
+-        async function send(token, { publisher = false, call = false, status = 200 } = {}) {
+-            const method = call ? 'tools/call' : 'tools/list';
+-            const params = call ? { name: 'data_list_products', arguments: { limit: 1 } } : {};
++        async function send(token, { publisher = false, call = false, status = 200, cursor, resourceList = false } = {}) {
++            const method = resourceList ? 'resources/list' : call ? 'tools/call' : 'tools/list';
++            const params = call === 'capabilities' ? {name:'shop_get_capabilities', arguments:{}}
++                : call ? { name: 'data_list_products', arguments: { limit: 1 } } : (cursor ? { cursor } : {});
+             const id = 'request-' + ++serial;
+             const headers = {
+                 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+@@ -93,19 +106,32 @@ for (const version of ['2025-11-25', '2026-07-28']) {
+             }
+             const body = JSON.parse(text);
+             if (status === 401) {
+-                assert.match(response.headers.get('www-authenticate'), /invalid_token/);
++                assert.match(response.headers.get('www-authenticate'), token ? /invalid_token/ : /resource_metadata/);
+                 return;
+             }
++            if (status !== 200) return body;
++            if (token && !publisher) assert.match(response.headers.get('vary'), /Authorization/i);
+             assert.equal(body.id, id);
+             assert.ok(body.result);
+             return body.result;
+         }
+ 
++        // Strict discovery never exposes an unfiltered registry to a client caching a public probe.
++        const shop = grants.get(first), other = grants.get(second);
++        if (mode === 'personalized') {
++            await send(undefined, { status: 401 });
++            await send(first, { status: 503 });
++        }
++        shop.tool_access = other.tool_access = null; // grants issued before the feature picker
+         // Cold requests from different callers must never share a response envelope.
+         const [merchant, publisher, limited] = await Promise.all([
+             send(first), send(partner, { publisher: true }), send(second),
+         ]);
+-        assert.deepEqual(merchant, limited);
++        const names = response => response.tools.map(tool => tool.name);
++        assert.ok(!names(limited).includes('data_list_products'));
++        assert.ok(names(limited).includes('order_list'));
++        assert.ok(!names(merchant).includes('order_list'));
++        assert.ok(!names(merchant).includes('product_update'));
+         for (const [catalog, allowed, excluded] of [
+             [merchant, 'data_list_products', 'partner_list_products'],
+             [publisher, 'partner_list_products', 'data_list_products'],
+@@ -132,7 +158,69 @@ for (const version of ['2025-11-25', '2026-07-28']) {
+             const { shop_id, token_ref } = grants.get(token);
+             return [shop_id, token_ref];
+         }).sort());
+-        assert.deepEqual(await send(), merchant);
++        if (mode !== 'personalized') assert.ok((await send()).tools.length > merchant.tools.length);
++        // Same shop and same scopes, two different immutable choices, forced list-cache hits.
++        other.shop_id = shop.shop_id;
++        shop.tool_access = ['data_list_products', 'product_update', 'report_vat'];
++        other.tool_access = ['product_list'];
++        for (const [j, result] of (await Promise.all([first, second, first, second].map(t => send(t)))).entries()) {
++            assert.deepEqual(names(result), [j % 2 ? 'product_list' : 'data_list_products']);
++        }
++        const blocked = await send(second, { call: true, status: 403 });
++        assert.equal(blocked.error, 'tool_not_selected');
++        const accepted = await send(first, { call: true });
++        assert.equal(accepted.structuredContent.items[0].title, 'Private item ' + shop.shop_id);
++        assert.deepEqual(reads.pop(), [shop.shop_id, shop.token_ref]);
++        disabled.data_list_products = 'feature_disabled';
++        assert.deepEqual(names(await send(first)), []);
++        await send(first, {call:true, status:403});
++        delete disabled.data_list_products;
++        otherShop = true;
++        await send(first, {status:503});
++        await send(first, {call:true, status:503});
++        otherShop = false;
++        other.tool_access.push('shop_get_capabilities');
++        const caps = await send(second,{call:'capabilities'});
++        assert.deepEqual(caps.structuredContent.data.actions, ['shop_get_capabilities','product_list']);
++        assert.deepEqual(caps.structuredContent.data.unavailable, {'product_list.buying_price':'insufficient_scope'});
++        assert.deepEqual(JSON.parse(caps.content[0].text),caps.structuredContent);
++        assert.equal(reads.length, 3);
++        assert.deepEqual((await send(second, { resourceList: true })).resources.filter(p =>
++            p.uri.startsWith('kash:')).map(p=>p.uri), ['kash://guide/start']);
++        shop.scope = 'reports.read';
++        assert.deepEqual(names(await send(first)), ['report_vat']);
++        await send(first, { call: true, status: 403 });
++        if (version === '2025-11-25') {
++            const batch = await localFetch(base, {
++                method: 'POST',
++                headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
++                    Authorization: 'Bearer ' + second, 'MCP-Protocol-Version': version },
++                body: JSON.stringify([
++                    { jsonrpc: '2.0', id: 501, method: 'tools/list', params: {} },
++                    { jsonrpc: '2.0', id: 502, method: 'tools/call', params: { name: 'data_list_products', arguments: {} } },
++                ]),
++            });
++            assert.equal(batch.status, 403);
++            assert.equal((await batch.json()).error, 'tool_not_selected');
++            assert.equal(reads.length, 3);
++        }
++        // A selected tool can no longer be called after a reduction of rights.
++        shop.tool_access = [];
++        assert.deepEqual(names(await send(first)), []);
++        shop.tool_access = ['product_list', 'product_list'];
++        await send(first, { status: 503 });
++        if (mode === 'paged') {
++            shop.tool_access = null;
++            shop.scope = 'sales.read catalog.read reports.read';
++            const page = await send(first);
++            assert.ok(page.nextCursor);
++            const next = await send(first, { cursor: page.nextCursor });
++            assert.ok(next.tools.length);
++            for (const tool of [...page.tools, ...next.tools]) assert.ok(tool.securitySchemes.some(s =>
++                s.scopes.every(scope => shop.scope.split(' ').includes(scope))), tool.name);
++        }
++        // Isolate expiry from the malformed-selection case tested above.
++        shop.tool_access = other.tool_access = null;
+         assert.deepEqual(await send(undefined, { publisher: true }), publisher);
+ 
+         grants.get(first).exp = 1;
+diff --git a/tests/merchant-import.test.mjs b/tests/merchant-import.test.mjs
+index e4505eaf63ea757c37dcd0fe1343a05c110b881c..9bf8a0d71e93997e341f061b510b04e1c05d90ff 100644
+--- a/tests/merchant-import.test.mjs
++++ b/tests/merchant-import.test.mjs
+@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
+ import { test } from 'node:test';
+ import express from 'express';
+ import { mountKashOAuthMcp } from '../src/support/kashOAuthMcp.ts';
++import { kashOAuthScopes } from '../src/support/kashOAuthTools.ts';
+ import { discoveryPage, importTrial } from '../src/support/toolDiscovery.ts';
+ 
+ async function fixture(t, mode, trace = false, trial = '') {
+@@ -147,7 +148,7 @@ for (const version of ['2025-11-25', '2026-07-28']) {
+         t.mock.method(globalThis, 'fetch', async url => {
+             calls.push(new URL(url).pathname);
+             return Response.json({ active: true, iss: 'https://issuer.example', aud: 'https://mcp.example/mcp',
+-                scope: 'sales.write sales.read settings.write settings.read catalog.write catalog.read', exp: Math.floor(Date.now()/1000) + 600,
++                scope: kashOAuthScopes.join(' '), exp: Math.floor(Date.now()/1000) + 600,
+                 token_ref: 'a'.repeat(64), shop_id: shop });
+         });
+         const blocked = await post(compact, undefined, '/mcp', 'order_create');
+diff --git a/tests/monitor-mcp.test.mjs b/tests/monitor-mcp.test.mjs
+index bef87cff807bc6a293ae1d2c4ba76270eefeb1f5..d91dc0db4c54f80f58fc3c4df1f44fd16488e2bf 100644
+--- a/tests/monitor-mcp.test.mjs
++++ b/tests/monitor-mcp.test.mjs
+@@ -51,6 +51,11 @@ function simulated(generation = '12', override = () => undefined) {
+         if (response) return response;
+         if (m?.method === 'initialize') return out({ protocolVersion: '2025-11-25',
+             serverInfo: { name: targets.get(url) }, capabilities: { tools: {} } });
++        if (m?.method === 'tools/list' && generation === '17-ui+personalized' && url === merchant) {
++            return Response.json({ error:'unauthorized' }, {status:401,headers:{
++                'WWW-Authenticate':'Bearer resource_metadata="https://mcp.kash.click/.well-known/oauth-protected-resource/mcp", scope="catalog.read sales.read reports.read"'
++            }});
++        }
+         if (m?.method === 'tools/list') return out({ tools: catalog(url, generation) });
+         if (m?.method === 'resources/read' && m.params.uri === (url===merchant ? fullUri : uri)) return out({ contents: [{ uri:m.params.uri, text: '<!doctype html>',
+             mimeType: 'text/html;profile=mcp-app', _meta: { ui: { domain: new URL(url).origin,
+@@ -93,6 +98,13 @@ test('all supported catalogue baselines cover OAuth and the exact graphical rele
+     }
+     assert.equal((await check('catalogues', '17-ui', simulated().request)).status, 'failed');
+     assert.equal((await check('catalogues', '12', simulated('17').request)).status, 'failed');
++    const gated = await check('catalogues', '17-ui+personalized', simulated('17-ui+personalized').request);
++    assert.equal(gated.status, 'ok', JSON.stringify(gated));
++    assert.equal(gated.checks.find(c=>c.profile==='merchant').authorization, 'required');
++    assert.equal((await check('catalogues', '17-ui+personalized', simulated('17-ui+198').request)).status,'failed');
++    const invalid = simulated('17-ui+personalized', (url,m) =>
++        url===merchant && m?.method==='tools/list' ? new Response(null,{status:401}) : undefined);
++    assert.equal((await check('catalogues','17-ui+personalized',invalid.request)).checks[0].reason,'consent_challenge');
+     await assert.rejects(check('unknown', '12', simulated().request), /invalid_mode/);
+     await assert.rejects(check('catalogues', 'auto', simulated().request), /invalid_mode/);
+ });
+diff --git a/tests/oauth-mcp.test.mjs b/tests/oauth-mcp.test.mjs
+index ed0e0e510195fa12142b2bbcc47ad0b974f99645..8af27aab86863edf6a6f2ee6b08a2ab65236f62e 100644
+--- a/tests/oauth-mcp.test.mjs
++++ b/tests/oauth-mcp.test.mjs
+@@ -1435,7 +1435,10 @@ const testProtocol = protocolVersion => test(`PHP OAuth protects Kash MCP tools
+             try {
+                 await client.connect(transport);
+                 const refreshed = await client.listTools();
+-                assert.equal(refreshed.tools.length, expectedToolCount);
++                const accessible = tools.filter(tool => tool.securitySchemes.some(s =>
++                    s.scopes.every(scope => scope === 'catalog.read')));
++                assert.ok(accessible.length > 0 && accessible.length < expectedToolCount);
++                assert.deepEqual(refreshed.tools.map(t => t.name), accessible.map(t => t.name));
+                 assert.ok(wireVersions.includes(protocolVersion));
+             } finally {
+                 await client.close();
