@@ -284,7 +284,13 @@ test('STDIO preserves legacy registrations and uses managed keys for asynchronou
     const managed = await start(partnerKey);
     const managedList = (await managed.listTools()).tools;
     const managedTools = managedList.map(({ name }) => name);
-    assert.equal(managedList.find(tool => tool.name === tools.exportSales).inputSchema.properties.confirm, undefined);
+    const managedSales = managedList.find(tool => tool.name === tools.exportSales);
+    assert.equal(managedSales.inputSchema.properties.confirm, undefined);
+    assert.doesNotMatch(managedSales.description, /confirm=true|reports\.read/);
+    for (const name of [tools.status, tools.result]) {
+        const managedTool = managedList.find(tool => tool.name === name);
+        assert.doesNotMatch(managedTool.inputSchema.properties.operationType.description, /reports\.read/);
+    }
     assert.ok(managedTools.includes('report_get'));
     for (const name of Object.values(tools)) assert.ok(managedTools.includes(name));
     const queued = await managed.callTool({

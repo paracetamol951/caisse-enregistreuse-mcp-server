@@ -1,0 +1,27 @@
+[Unit]
+Description=Kash MCP local PHP OAuth counters
+After=local-fs.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+WorkingDirectory=/opt/kash-mcp-monitor
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+SupplementaryGroups=www-data
+StateDirectory=kash-mcp-health
+StateDirectoryMode=0700
+PrivateNetwork=yes
+InaccessiblePaths=-/etc/cash-click -/var/www
+ExecStart=/usr/bin/env node oauth.mjs --file /var/log/cash-click/php-error.log --cursor /var/lib/kash-mcp-health/oauth.cursor
+TimeoutStartSec=110s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077

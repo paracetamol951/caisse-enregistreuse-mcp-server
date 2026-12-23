@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { stockState, withStockState } from '../support/essentialReads.js';
 import { definePartnerTool, partnerPagination, partnerPaging } from '../support/partnerDomainTools.js';
 
 const positive = z.number().int().positive();
@@ -44,6 +45,7 @@ const product = z.object({
     internal_reference: z.string(), supplier_id: z.number().int().nullable(),
     stock_status: status, expiry_date: date.nullable(), buying_price: decimal.optional(),
 });
+const essentialProduct = product.omit({ buying_price: true });
 const fields = z.array(product.keyof()).min(1).max(Object.keys(product.shape).length)
     .refine(keys => keys.length === new Set(keys).size, 'Select each field only once.');
 
@@ -80,7 +82,18 @@ export const inventoryTools = [
                     expiry_from: expiryFrom, expiry_to: expiryTo, fields: selected.join(','),
                 }, page: paging, projection: z.object(page(product.pick(mask))), errorMessages,
             };
-        }, read),
+        }, { ...read, essential: {
+            input: { fields: z.array(essentialProduct.keyof()).min(1).max(Object.keys(essentialProduct.shape).length)
+                .refine(keys => keys.length === new Set(keys).size, 'Select each field only once.').optional() },
+            output: page(essentialProduct.partial().extend({ id: positive })),
+            view: {
+                output: page(essentialProduct.partial().extend({ id: positive, stock_state: stockState.optional() })),
+                render(page) {
+                    const rows = page.data as Record<string, unknown>[];
+                    return { ...page, data: rows.map(row => withStockState(row, 'stock_quantity')) };
+                },
+            },
+        } }),
     definePartnerTool('inventory_balances', 'Read current Kash product stock',
         'Read current quantities, tracking, alerts and the version of each balance. Optionally include outstanding quantities from purchase orders separately.',
         ['catalog.read'], {
@@ -94,7 +107,10 @@ export const inventoryTools = [
                 include_expected: includeExpected?.toString(),
             }, page: paging, errorMessages,
             projection: z.object(page(includeExpected ? balance.extend({ expected_quantity: decimal }) : balance)),
-        }), read),
+        }), { ...read, essential: {
+            description: 'Read current quantities, tracking, alerts and the version of each balance.',
+            omit: ['includeExpected'], output: page(balance),
+        } }),
 ];
 
 export function additionalInventoryScopes(name: string, args: unknown) {

@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import test from 'node:test';
 import express from 'express';
-import { guidePages } from '../src/resources/guide.ts';
+import { guideInstructions, guidePages } from '../src/resources/guide.ts';
 import { mountKashOAuthMcp } from '../src/support/kashOAuthMcp.ts';
 
 for (const version of ['2025-11-25', '2026-07-28']) {
     test('Public guides and OAuth boundary over ' + version, async t => {
+        const original = process.env;
+        process.env = { ...original, MCP_KASH_MERCHANT_CATALOG: 'full', MCP_KASH_IMPORT_TRIAL: '' };
+        t.after(() => { process.env = original; });
         process.env.MCP_KASH_OAUTH_ISSUER = 'https://issuer.example';
         process.env.MCP_KASH_OAUTH_RESOURCE = 'https://mcp.example/mcp';
         process.env.MCP_KASH_OAUTH_SERVICE_TOKEN = 's'.repeat(64);
@@ -19,7 +22,10 @@ for (const version of ['2025-11-25', '2026-07-28']) {
         t.after(() => http.close());
         await once(http, 'listening');
         const modern = version === '2026-07-28';
-        for (const [path, profile] of [['/mcp', 'merchantOAuth'], ['/mcp/partner', 'partner']]) {
+        for (const [path, profile, lang] of [
+            ['/mcp', 'merchantOAuth', 'en'], ['/mcp', 'merchantOAuth', 'fr'], ['/mcp/partner', 'partner', 'fr'],
+        ]) {
+            process.env.MCP_LANG = lang;
             const url = 'http://127.0.0.1:' + http.address().port + path;
             function request(method, params = {}, headers = {}, batch) {
                 return localFetch(url, {
@@ -49,6 +55,7 @@ for (const version of ['2025-11-25', '2026-07-28']) {
                 protocolVersion: version, capabilities: {}, clientInfo: { name: 'guide-test', version: '1' },
             });
             assert.ok(discovery.capabilities.resources);
+            assert.equal(discovery.instructions, guideInstructions(profile));
             assert.match(discovery.instructions, /kash:\/\/guide\/start/);
             assert.doesNotMatch(discovery.instructions, /buyer_get_connection|buyer_get_capabilities/);
             assert.deepEqual((await result('resources/list')).resources.map(r => r.uri), pages.map(p => p.uri));
@@ -63,8 +70,16 @@ for (const version of ['2025-11-25', '2026-07-28']) {
             } else {
                 assert.match(text, /\/mcp\/#mcp-access/);
                 assert.doesNotMatch(text, /partner_list_products|partner_create_draft_order/);
-                const mailbox = await result('resources/read', { uri: 'kash://guide/mailbox' });
-                assert.match(mailbox.contents[0].text, /request_key/);
+                assert.match(discovery.instructions, lang === 'fr' ? /Vérifier la boutique/ : /Start with shop/);
+                const documented = [];
+                for (const { uri, text, mimeType } of pages.slice(1)) {
+                    const { contents } = await result('resources/read', { uri });
+                    assert.deepEqual(contents, [{ uri, text, mimeType }], uri);
+                    documented.push(...[...contents[0].text.matchAll(/\x60([a-z0-9_]+)\x60/g)].map(m => m[1]));
+                }
+                const { tools } = await result('tools/list');
+                assert.equal(tools.length, 193);
+                assert.deepEqual(documented.sort(), tools.map(t => t.name).sort());
             }
             async function denied(method, ...args) {
                 const count = warnings.mock.callCount();

@@ -1,5 +1,5 @@
 import { checkedWorkerResult, workerOutput } from './workerOutputs.js';
-import { protectedList } from './merchantWorkerPrivacy.js';
+import { essentialPendingOrders, protectedList } from './merchantWorkerPrivacy.js';
 import { readJson, readText, orderPage } from '../support/responseBody.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
@@ -115,6 +115,8 @@ export type KashOAuthGrant = {
 };
 
 type OAuthToolOptions = {
+    enabledTools?: ReadonlySet<string>;
+    essential?: boolean;
     grant?: KashOAuthGrant;
     issuer: string;
     serviceToken: string;
@@ -197,10 +199,13 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
             config: ToolConfig,
             handler: (args: Record<string, unknown>, ctx: Ctx) => Promise<CallToolResult>,
         ) {
-            if (!Object.hasOwn(toolPolicies, name)) return;
+            if (!Object.hasOwn(toolPolicies, name) || (options.enabledTools && !options.enabledTools.has(name))) return;
             const policy = toolPolicies[name];
             const path = '/workers/' + policy.worker + '.php';
             const readOnly = policy.scope.endsWith('.read');
+            if (options.essential && (name !== 'data_list_pending_orders' || policy.scope !== 'sales.read' || policy.method !== 'GET')) {
+                throw new Error('Unexpected worker in Kash Essentiel');
+            }
             const saleWrite = policy.scope === 'sales.write';
             const clientWrite = policy.scope === 'customers.write';
             const addCustomer = name === 'client_add';
@@ -232,7 +237,7 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
             }
             if (policy.idempotency && !saleWrite) schema.idempotencyKey = saleIdempotencyKey;
 
-            const output = workerOutput(name);
+            const output = options.essential ? essentialPendingOrders : workerOutput(name);
             const registered = server.registerTool(name, {
                 ...(output ? { outputSchema: output } : {}),
                 ...config,
@@ -392,7 +397,7 @@ export function registerKashOAuthWorkerTools(server: McpServer, options: OAuthTo
                 }
             });
             // Reject the whole write if a stale client still sends an excluded field.
-            if (clientWrite || policy.scope.startsWith('mailbox.')) registered.inputSchema = z.strictObject(schema);
+            if (options.essential || clientWrite || policy.scope.startsWith('mailbox.')) registered.inputSchema = z.strictObject(schema);
             if (orderWrite) registered.inputSchema = z.looseObject(schema);
         },
     };

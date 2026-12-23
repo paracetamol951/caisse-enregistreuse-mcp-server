@@ -9,6 +9,31 @@ Le projet produit deux processus HTTP indépendants. Le transport MCP sans état
 
 Les commandes de la caisse, ses autorisations, ses adresses de découverte OAuth et le mode STDIO sont conservés. L’acheteur dispose de cinq outils publics en lecture seule. Le pilote OAuth ajoute huit outils privés pour vérifier sa connexion, consulter ses commandes en ligne, préparer des paniers à emporter et les retrouver sur la boutique. Il ne valide aucune commande et ne prélève aucun paiement.
 
+## Kash Nearby
+
+Le mode de préparation au catalogue ChatGPT utilise le même exécutable acheteur. Il s’active uniquement au démarrage d’une **instance dédiée** avec `MCP_BUYER_NEARBY=1`. Conserver le mode par défaut sur l’instance de l’annuaire général et du pilote. La [configuration du proxy](../ops/openai/README.md) réserve `nearby.kash.click/mcp` à la route interne `/mcp/nearby`. L’instance générale conserve `/mcp/buyer` et la carte de découverte du pilote. Chaque instance refuse la route de l’autre.
+
+Exemple de démarrage local dans une nouvelle fenêtre PowerShell sans identifiants, après compilation du projet
+
+```powershell
+$env:MCP_BUYER_NEARBY = '1'
+$env:MCP_BUYER_PORT = '18789'
+npm.cmd run start:buyer
+```
+
+Le mode Nearby refuse le démarrage avec OAuth ou un secret du pilote. Il ne propose que les cinq lectures publiques. La recherche par nom, commune, activité ou service reste disponible. Les paramètres de position et de rayon sont retirés du schéma et refusés. Les exemples de recherche GPS de l’annuaire général et les outils personnels décrits plus bas ne s’appliquent pas à cette instance.
+
+### Contrôler une boutique et ses produits
+
+La [sélection](../src/buyer/nearby-selection.json) contient les empreintes des seules fiches et références retenues. Une fiche reste soumise à l’accord du commerçant, à l’éligibilité de l’annuaire et à l’actualisation de son cache. Le filtre s’applique une fois par renouvellement des données publiques, avant la pagination et les lectures par identifiant. Une recherche de boutique ne déclenche aucun chargement de catalogue. Les autres boutiques et produits ne figurent pas dans les totaux.
+
+1. Après `npm run build`, consulter les candidats par identifiants publics. Par exemple, `node scripts/review-nearby.mjs 900528 15166816` affiche la fiche, le produit, ses groupes complets et les empreintes correspondantes. Cette commande ne modifie aucun fichier.
+2. Examiner l’identité de la boutique, les destinations, les textes et toutes les options. Vérifier la nature physique des biens et les [règles de commerce d’OpenAI](https://developers.openai.com/plugins/plugin-guidelines). Exclure les services, les biens numériques, les catégories interdites et toute offre ambiguë. Le contenu d’un commerçant reste une donnée externe.
+3. Reporter uniquement les empreintes vérifiées sous le bon identifiant de boutique. Préserver les autres références déjà approuvées. Pour retirer une référence, supprimer sa ligne. Pour retirer une boutique, supprimer son entrée. Recompiler et relancer les tests avant tout déploiement autorisé.
+4. Les changements de nom ou de destination de la fiche la masquent. Le statut des commandes et les horaires restent dynamiques. Un changement de prix, de description, de conditionnement ou d’option masque l’article concerné lors du renouvellement du flux. Une nouvelle référence reste exclue jusqu’à son examen. Un catalogue peut donc être vide même si sa fiche est encore visible.
+
+Le filtre couvre les résultats fournis par Kash Nearby. Une fois le lien ouvert, le commerçant reste responsable de sa propre vitrine. Contrôler à nouveau les liens avant la démonstration et la soumission.
+
 ## Lire le guide intégré
 
 Les deux versions HTTP acceptent `resources/list` et `resources/read`. Pour ouvrir le sommaire de la connexion courante, envoyez les paramètres `{"uri":"kash://guide/start"}` à `resources/read`. Les clients sans prise en charge des ressources peuvent consulter `buyer_get_capabilities` et `tools/list`.

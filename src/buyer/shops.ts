@@ -17,6 +17,7 @@ const search = z.strictObject({
     offset: z.number().int().min(0).max(5000).optional(),
     limit: z.number().int().min(1).max(20).optional().describe('Default 10.'),
 });
+const townSearch = search.omit({ latitude: true, longitude: true, radius_km: true });
 const detail = z.strictObject({ shop_id: shopId.describe('Public shop_id returned by search_shops.') });
 type Search = z.infer<typeof search>;
 
@@ -92,12 +93,15 @@ export const readOnly = {
     _meta: { securitySchemes: [{ type: 'noauth' }] },
 };
 
-export function registerShopTools(server: McpServer, load: Directory) {
+export function registerShopTools(server: McpServer, load: Directory, nearby = false) {
+    const schema = nearby ? townSearch : search;
     const list = server.registerTool('search_shops', {
         ...readOnly, title: 'Rechercher des commerces',
-        description: 'Search the public French Kash directory by name, activity, town or proximity. Use only coordinates provided or authorised by the user. Municipality distances refer to the town centre. Online ordering hours are not physical opening hours. Results may be partial.',
-        inputSchema: search.shape,
-    }, async input => {
+        description: nearby
+            ? 'Search participating shops by town, name or activity. Never request a personal address or GPS position. Results cover selected shops only. Hours refer to online ordering.'
+            : 'Search the public French Kash directory by name, activity, town or proximity. Use only coordinates provided or authorised by the user. Municipality distances refer to the town centre. Online ordering hours are not physical opening hours. Results may be partial.',
+        inputSchema: schema.shape,
+    }, async (input: Search) => {
         if ((input.latitude === undefined) !== (input.longitude === undefined)
             || (input.radius_km !== undefined && input.latitude === undefined)) {
             return failure('Indiquez ensemble latitude et longitude pour une recherche par proximité.');
@@ -110,7 +114,7 @@ export function registerShopTools(server: McpServer, load: Directory) {
             return result({ ...findShops(shops, input), partial });
         } catch { return unavailable(); }
     });
-    list.inputSchema = search;
+    list.inputSchema = schema;
 
     const get = server.registerTool('get_shop', {
         ...readOnly, title: 'Consulter une fiche commerce',

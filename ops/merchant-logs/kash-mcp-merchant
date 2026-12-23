@@ -1,0 +1,19 @@
+# Only the two merchant MCP streams. logrotate.service runs as root.
+# Empty days count so an idle service cannot extend the retention window.
+/root/.pm2/logs/caisse-mcp-out.log /root/.pm2/logs/caisse-mcp-error.log {
+    daily
+    rotate 14
+    ifempty
+    nomissingok
+    nodateext
+    create 0600 root root
+    compress
+    delaycompress
+    sharedscripts
+    firstaction
+        /usr/bin/python3 -I -B /usr/local/sbin/kash-mcp-logfiles check
+    endscript
+    postrotate
+        /usr/bin/python3 -I -B /usr/local/sbin/kash-mcp-logfiles reopen
+    endscript
+}

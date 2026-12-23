@@ -1,0 +1,11 @@
+[Unit]
+Description=Kash MCP public catalogue checks every hour
+
+[Timer]
+OnCalendar=*-*-* *:12:00
+Persistent=yes
+RandomizedDelaySec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

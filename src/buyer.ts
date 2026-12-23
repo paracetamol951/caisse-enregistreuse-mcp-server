@@ -9,6 +9,8 @@ import { connectionTool, mountBuyerOAuth } from './buyer/oauth.js';
 import { orderTools } from './buyer/orders.js';
 import { cartTools } from './buyer/cart.js';
 import { buyerGuide } from './buyer/guide.js';
+import { nearbyEnabled, nearbySelection } from './buyer/nearby.js';
+import approved from './buyer/nearby-selection.json' with { type: 'json' };
 import { mountCard } from './support/mcpDiscovery.js';
 
 // This entry point deliberately does not load the merchant's .env or its tool registry.
@@ -27,10 +29,15 @@ if (!['127.0.0.1', '0.0.0.0'].includes(host) || !/^[1-9]\d{0,4}$/.test(port) || 
     throw new Error('Invalid MCP buyer bind address or port.');
 }
 
-const info = { name: 'kash-buyer', version };
-const loadDirectory = createDirectory(process.env.MCP_BUYER_DIRECTORY_ORIGIN);
-const loadCatalogue = createCatalogues(loadDirectory, process.env.MCP_BUYER_DIRECTORY_ORIGIN);
-const path = '/mcp/buyer';
+// This choice is process-wide. The caller cannot select a different catalogue or switch on OAuth.
+const nearby = nearbyEnabled(process.env);
+const info = { name: nearby ? 'kash-nearby' : 'kash-buyer', version };
+const allowedOrigin = nearby ? 'https://nearby.kash.click' : 'https://mcp.kash.click';
+const selection = nearby ? nearbySelection(approved) : undefined;
+const loadDirectory = createDirectory(process.env.MCP_BUYER_DIRECTORY_ORIGIN, undefined, selection?.shop);
+const loadCatalogue = createCatalogues(loadDirectory, process.env.MCP_BUYER_DIRECTORY_ORIGIN, undefined, selection?.catalogue);
+// An upstream accidentally running the default buyer must not serve the Nearby proxy.
+const path = nearby ? '/mcp/nearby' : '/mcp/buyer';
 const maxConcurrentRequests = 32;
 let activeRequests = 0;
 const app = express();
@@ -43,14 +50,14 @@ app.get('/healthz', (_req, res) => {
     res.set('Cache-Control', 'no-store').json({ service: info.name, status: 'ok' });
 });
 
-mountCard(app, 'buyer');
+if (!nearby) mountCard(app, 'buyer');
 const authenticate = mountBuyerOAuth(app);
-const guide = buyerGuide(Boolean(authenticate));
+const guide = buyerGuide(Boolean(authenticate), nearby);
 const http = new McpHttp(info, 32 * 1024, guide);
 app.post(path, (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     const origin = req.get('Origin');
-    if (origin !== undefined && origin !== 'https://mcp.kash.click') {
+    if (origin !== undefined && origin !== allowedOrigin) {
         res.status(403).json({ error: 'origin_not_allowed' });
         return;
     }
@@ -90,7 +97,7 @@ http.mount(app, path, async (req, res) => {
         if (authenticate) data.features.push(connectionTool, ...orderTools, ...cartTools);
         return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
     });
-    registerShopTools(server, loadDirectory);
+    registerShopTools(server, loadDirectory, nearby);
     registerCatalogueTools(server, loadCatalogue);
     await http.serve(server, req, res, modern);
 });

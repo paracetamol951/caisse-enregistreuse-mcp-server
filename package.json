@@ -16,7 +16,7 @@
     "start:en": "MCP_LANG=en node build/index.js",
     "prepublishOnly": "npm run build",
     "start:buyer": "node build/buyer.js",
-    "test:buyer": "npm run build && node --test tests/buyer-isolation.test.mjs tests/buyer-directory.test.mjs tests/buyer-catalogue.test.mjs tests/buyer-oauth.test.mjs",
+    "test:buyer": "npm run build && node --test tests/buyer-isolation.test.mjs tests/buyer-directory.test.mjs tests/buyer-catalogue.test.mjs tests/buyer-oauth.test.mjs tests/buyer-nearby.test.mjs",
     "generate:manifest": "node scripts/generate-manifest.mjs"
   },
   "bin": {

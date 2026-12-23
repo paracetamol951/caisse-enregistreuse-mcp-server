@@ -1,4 +1,7 @@
 import { requestBudget, type Limits } from './requestBudget.js';
+import { analyticsScopes, essentialClients, essentialInstructions, essentialResource, essentialScope, essentialScopes, essentialTools } from './kashEssential.js';
+import { registerEssentialAnalytics } from '../tools/essentialAnalytics.js';
+import { essentialWidgetUri, registerEssentialWidget, registerModernEssentialWidget, withEssentialWidget } from './essentialWidgetResource.js';
 import { merchantToolMetadata } from './merchantToolMetadata.js';
 import { readJson } from '../support/responseBody.js';
 import { version } from '../runtime.js';
@@ -117,13 +120,17 @@ function parseBearer(auth: string | undefined, partner: boolean): string | undef
     if (/^[a-f0-9]{80}$/i.test(token) || /^mcp2_[a-f0-9]{80}$/.test(token)) return token;
 }
 
-function requestedScopes(messages: unknown[], partner: boolean): string[] {
+function requestedScopes(messages: unknown[], partner: boolean, essential: boolean): string[] {
     const scopes = new Set<string>();
     for (const message of messages) {
         const call = message as { method?: unknown; params?: { name?: unknown; arguments?: unknown } } | null;
         if (call?.method !== 'tools/call' || typeof call.params?.name !== 'string') continue;
         if (partner) {
             for (const scope of partnerApplicationToolScopes(call.params.name)) scopes.add(scope);
+            continue;
+        }
+        if (essential && Object.hasOwn(analyticsScopes, call.params.name)) {
+            scopes.add(analyticsScopes[call.params.name as keyof typeof analyticsScopes]);
             continue;
         }
         for (const scope of kashOAuthToolScopes(call.params.name, call.params.arguments)) scopes.add(scope);
@@ -145,12 +152,16 @@ function withSecuritySchemes<Tool extends { _meta?: Record<string, unknown> }>(t
     return Array.isArray(schemes) ? { ...tool, securitySchemes: schemes } : tool;
 }
 
-function discoveryTools(tools: ListToolsResult['tools'], partner: boolean) {
-    return tools.map(tool => withSecuritySchemes(partner ? tool : merchantToolMetadata(tool)));
+function discoveryTools(tools: ListToolsResult['tools'], partner: boolean, essential: boolean) {
+    return tools.map(tool => {
+        const descriptor = partner ? tool : merchantToolMetadata(tool, essential);
+        return withSecuritySchemes(essential ? withEssentialWidget(descriptor) : descriptor);
+    });
 }
 
 class KashMcpLegacyTransport extends StreamableHTTPServerTransport {
-    constructor(private readonly listRequestIds: ReadonlySet<RequestId>, private readonly isPartner: boolean) {
+    constructor(private readonly listRequestIds: ReadonlySet<RequestId>, private readonly isPartner: boolean,
+        private readonly essential: boolean) {
         super({
             sessionIdGenerator: undefined,
             enableJsonResponse: true,
@@ -164,7 +175,7 @@ class KashMcpLegacyTransport extends StreamableHTTPServerTransport {
             if (list.success) {
                 return super.send({
                     ...message,
-                    result: { ...message.result, tools: discoveryTools(list.data.tools, this.isPartner) },
+                    result: { ...message.result, tools: discoveryTools(list.data.tools, this.isPartner, this.essential) },
                 }, options);
             }
         }
@@ -208,16 +219,18 @@ async function serveLegacyDiscovery(req: Request, res: Response, list: ListTools
 }
 
 async function serveModernMcp(
-    registry: () => McpServer, list: ListTools, req: Request, res: Response, profile: GuideProfile
+    registry: () => McpServer, list: ListTools, req: Request, res: Response, profile: GuideProfile, essential: boolean
 ): Promise<void> {
     let listed = false;
-    const pages = guidePages(profile);
     const handler = createMcpHandler(() => {
-        const server = new Server(profile === 'partner' ? { ...serverInfo, name: 'kash-partner-application' } : serverInfo, {
+        const info = essential ? { ...serverInfo, name: 'kash-essentiel' }
+            : profile === 'partner' ? { ...serverInfo, name: 'kash-partner-application' } : serverInfo;
+        const server = new Server(info, {
             capabilities: { tools: {}, resources: {} },
-            instructions: guideInstructions(profile),
+            instructions: essential ? essentialInstructions() : guideInstructions(profile),
         });
-        registerModernGuidePages(server, pages);
+        if (essential) registerModernEssentialWidget(server);
+        else registerModernGuidePages(server, guidePages(profile));
         server.setRequestHandler('tools/list', async ({ params }) => {
             const result: unknown = await list(params?.cursor);
             if (!isSpecType.ListToolsResult(result)) throw new Error('Invalid Kash tool list');
@@ -246,9 +259,17 @@ async function serveModernMcp(
 }
 
 export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
+    mountHostedMcp(app, limits, false);
+}
+
+export function mountKashEssentialMcp(app: Express, limits?: Limits, issuer = 'https://kash.click'): void {
+    mountHostedMcp(app, limits, true, issuer);
+}
+
+function mountHostedMcp(app: Express, limits: Limits | undefined, essential: boolean, essentialIssuer?: string): void {
     // The base mode applies to the deployment. Only the opt-in, time-limited
     // import trial below can vary a full tools/list response by shop.
-    const mode = process.env.MCP_KASH_MERCHANT_CATALOG ?? 'full';
+    const mode = essential ? 'read-only' : process.env.MCP_KASH_MERCHANT_CATALOG ?? 'full';
     const traceDiscovery = process.env.MCP_KASH_TRACE_DISCOVERY === '1';
     const trial = process.env.MCP_KASH_IMPORT_TRIAL;
     if (!['full', 'paged', 'read-only'].includes(mode)) throw new Error('Invalid MCP_KASH_MERCHANT_CATALOG');
@@ -256,10 +277,17 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
         'sales_summary', 'order_list', 'order_get']);
     const budget = requestBudget(limits);
     const discovery = new ToolDiscovery();
-    const issuerUrl = httpsUrl(process.env.MCP_KASH_OAUTH_ISSUER || 'https://kash.click');
+    if (essential && (trial || process.env.MCP_KASH_MERCHANT_CATALOG || process.env.MCP_KASH_OAUTH_RESOURCE
+        || process.env.MCP_KASH_OAUTH_SERVICE_TOKEN || process.env.MCP_KASH_OAUTH_ISSUER)) {
+        throw new Error('Kash Essentiel requires a separate merchant configuration');
+    }
+    const issuerUrl = httpsUrl(essentialIssuer || process.env.MCP_KASH_OAUTH_ISSUER || 'https://kash.click');
     const issuer = issuerUrl.origin;
-    const resource = httpsUrl(process.env.MCP_KASH_OAUTH_RESOURCE || 'https://mcp.kash.click/mcp');
-    const serviceToken = process.env.MCP_KASH_OAUTH_SERVICE_TOKEN ?? '';
+    const resource = httpsUrl(essential ? essentialResource : process.env.MCP_KASH_OAUTH_RESOURCE || 'https://mcp.kash.click/mcp');
+    const serviceToken = (essential ? process.env.MCP_KASH_ESSENTIAL_SERVICE_TOKEN : process.env.MCP_KASH_OAUTH_SERVICE_TOKEN) ?? '';
+    if (essential ? !serviceToken : resource.href === essentialResource || !!process.env.MCP_KASH_ESSENTIAL_SERVICE_TOKEN) {
+        throw new Error('Missing or mismatched Kash MCP service configuration');
+    }
     if (issuerUrl.pathname !== '/' || resource.pathname !== '/mcp' || (serviceToken && !/^[A-Za-z0-9_-]{43,128}$/.test(serviceToken))) {
         throw new Error('Invalid Kash MCP OAuth configuration');
     }
@@ -311,12 +339,21 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
         const protectedIndex = messages.findIndex(message => {
             const { method, params } = (message ?? {}) as { method?: unknown; params?: { uri?: unknown } };
             if (method === 'resources/read') {
+                if (essential) return params?.uri !== essentialWidgetUri;
                 return typeof params?.uri !== 'string' || !publicGuideUris[profile].has(params.uri);
             }
             return typeof method === 'string' && !discoveryMethods.has(method)
                 && !(modern && method === 'server/discover');
         });
-        const scopes = requestedScopes(messages, partner);
+        const scopes = requestedScopes(messages, partner, essential);
+        if (essential && (scopes.some(scope => !essentialScope(scope)) || messages.some(message => {
+            const call = message as { method?: string; params?: { name?: string } } | null;
+            return call?.method === 'tools/call' && !essentialTools.has(call.params?.name ?? '');
+        }))) {
+            // Reject the whole batch. Never offer an upgrade to another permission.
+            res.status(403).json({ error: 'unsupported_operation' });
+            return;
+        }
         const auth = req.get('Authorization');
         let grant: KashOAuthGrant | undefined;
         let partnerEnvironment: 'test' | 'production' | undefined;
@@ -340,6 +377,11 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
                 return;
             }
             const granted = new Set(authResult.scope.split(/\s+/));
+            if (essential && (!authResult.shop_id || !essentialClients.has(authResult.client_id ?? '')
+                || [...granted].some(scope => !essentialScope(scope)))) {
+                reject(401, scopes, 'invalid_token');
+                return;
+            }
             // Use the issuer's client identity. ChatGPT handles scope challenges in the tool result.
             if (!partner && authResult.client_id === claudeClientId && scopes.some(scope => !hasPartnerScope(granted, scope))) {
                 reject(403, scopes, 'insufficient_scope');
@@ -355,9 +397,11 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
         }
 
         function registry(authorization?: KashOAuthGrant): McpServer {
-            const server = new McpServer(partner ? { ...serverInfo, name: 'kash-partner-application' } : serverInfo, {
+            const info = essential ? { ...serverInfo, name: 'kash-essentiel' }
+                : partner ? { ...serverInfo, name: 'kash-partner-application' } : serverInfo;
+            const server = new McpServer(info, {
                 maxToolInputElements: toolElementLimit(messages, partner),
-                instructions: guideInstructions(profile),
+                instructions: essential ? essentialInstructions() : guideInstructions(profile),
             });
             if (partner) {
                 registerHostedPartnerApplicationTools(server, {
@@ -365,10 +409,16 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
                     grant: authorization && partnerEnvironment ? { ...authorization, environment: partnerEnvironment } : undefined,
                 });
             } else if (profile === 'merchantReadOnly') {
-                const options = { grant: authorization, issuer, serviceToken, challenge, enabledTools: readOnlyTools };
+                const options = { grant: authorization, issuer, serviceToken, challenge, essential,
+                    enabledTools: essential ? essentialTools : readOnlyTools };
                 registerOAuthMerchantReads(server, options);
                 registerOAuthStockTools(server, options);
                 registerOAuthPartnerReadTools(server, options);
+                if (essential) {
+                    registerOAuthTimelineTools(server, options);
+                    registerKashOAuthWorkerTools(server, options);
+                    registerEssentialAnalytics(server, options);
+                }
             } else {
                 registerMerchantTools(server, authorization, challenge);
             }
@@ -384,7 +434,7 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
                 // would also compile output validators that disappear on client.close().
                 const result = await callRegistry(registry(), client =>
                     client.request({ method: 'tools/list', params: { cursor: upstreamCursor } }, ListToolsResultSchema));
-                return { ...result, tools: discoveryTools(result.tools, partner) };
+                return { ...result, tools: discoveryTools(result.tools, partner, essential) };
             });
             const variant = trial && !partner && mode === 'full' && cursor === undefined && req.body?.method === 'tools/list'
                 ? await importTrial(trial, grant?.shopId) : undefined;
@@ -400,7 +450,7 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
             return result;
         };
         if (modern) {
-            await serveModernMcp(() => registry(grant), list, req, res, profile);
+            await serveModernMcp(() => registry(grant), list, req, res, profile, essential);
             return;
         }
         if (isJSONRPCRequest(req.body) && req.body.method === 'tools/list') {
@@ -412,12 +462,13 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
         if (!partner && mode === 'paged' && Array.isArray(req.body)) {
             server.server.setRequestHandler(ListToolsRequestSchema, ({ params }) => list(params?.cursor));
         }
-        registerGuide(server, profile);
+        if (essential) registerEssentialWidget(server);
+        else registerGuide(server, profile);
         const listRequestIds = new Set<RequestId>();
         for (const message of messages) {
             if (isJSONRPCRequest(message) && message.method === 'tools/list') listRequestIds.add(message.id);
         }
-        const transport = new KashMcpLegacyTransport(listRequestIds, partner);
+        const transport = new KashMcpLegacyTransport(listRequestIds, partner, essential);
         await server.connect(transport);
         res.once('close', () => { void server.close().catch(() => {}); });
         await transport.handleRequest(req, res, req.body);
@@ -503,7 +554,7 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
 
     const parseMcpJson = express.json({ limit: mcpRequestBodyLimit });
     function mountResource(path: string, scopes: readonly string[], partner: boolean): void {
-        app.get(metadataPath + path, (_req, res) => {
+        app.get(essential ? [metadataPath, metadataPath + path] : metadataPath + path, (_req, res) => {
             if (!serviceToken) { res.sendStatus(503); return; }
             res.json({ resource: resource.origin + path, authorization_servers: [issuer], scopes_supported: scopes, bearer_methods_supported: ['header'] });
         });
@@ -551,6 +602,7 @@ export function mountKashOAuthMcp(app: Express, limits?: Limits): void {
         });
         app.all(path, (_req, res) => { res.set('Allow', 'POST').sendStatus(405); });
     }
-    mountResource('/mcp', mode === 'read-only' ? ['catalog.read', 'sales.read', 'reports.read'] : kashOAuthScopes, false);
-    mountResource('/mcp/partner', partnerApplicationScopes, true);
+    mountResource('/mcp', essential ? essentialScopes : mode === 'read-only'
+        ? ['catalog.read', 'sales.read', 'reports.read'] : kashOAuthScopes, false);
+    if (!essential) mountResource('/mcp/partner', partnerApplicationScopes, true);
 }
