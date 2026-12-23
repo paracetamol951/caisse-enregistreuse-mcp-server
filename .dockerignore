@@ -10,3 +10,4 @@ build-cache
 archive/
 *.local.*
 *.env
+publication/

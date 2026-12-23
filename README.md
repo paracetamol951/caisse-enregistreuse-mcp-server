@@ -461,6 +461,7 @@ Deploy both parts of the dispatch checks together. Mixed versions reject hosted 
 | Variable | Purpose |
 | --- | --- |
 | `MCP_KASH_OAUTH_ISSUER` | HTTPS origin of the Kash issuer, without a path. Defaults to `https://kash.click`. |
+| `MCP_KASH_MERCHANT_CATALOG` | Default `full`. Use `claude` only on a separate English merchant instance (`MCP_LANG=en`) without an import trial. The [compact catalogue](doc/release-catalogues.md#catalogue-claude) preserves all 198 tools and their access checks. |
 | `MCP_KASH_OAUTH_RESOURCE` | Public HTTPS URL with the exact path `/mcp`, by default `https://mcp.kash.click/mcp`. The publisher URL is derived by appending `/partner`. |
 | `MCP_KASH_OAUTH_SERVICE_TOKEN` | Private service credential shared with the issuer. Without it MCP calls return HTTP 503. Keep it on the server. |
 | `MCP_KASH_OAUTH_ALLOWED_ORIGINS` | Optional comma-separated list of additional trusted browser origins. The resource origin is already allowed. |
@@ -481,7 +482,7 @@ The default public listener is `http://127.0.0.1:8788/mcp/buyer`. It accepts ano
 | --- | --- |
 | `MCP_BUYER_HOST`, `MCP_BUYER_PORT` | Default to `127.0.0.1` and `8788`. Use `0.0.0.0` only within an isolated container network. |
 | `MCP_BUYER_DIRECTORY_ORIGIN` | Defaults to `https://caisse.enregistreuse.fr`. Public tools read the cached French directory and catalogs. |
-| `MCP_BUYER_NEARBY` | Default `0`. Set `1` only on a dedicated Kash Nearby instance for the [reviewed selection](doc/buyer-mcp.md#kash-nearby). It exposes only `/mcp/nearby` and local health. Keep the public proxy separate from the general buyer and OAuth routes. |
+| `MCP_BUYER_NEARBY` | Default `0`. Set `1` only on a dedicated Kash Nearby instance for the [reviewed selection](doc/buyer-mcp.md#kash-nearby). It exposes only `/mcp/nearby` and local health. Keep the [public proxy](ops/openai/README.md) separate from the general buyer and OAuth routes. |
 | `MCP_BUYER_OAUTH_ENABLED` | Defaults to `0` for public access. Set to `1` for the private pilot and buyer OAuth discovery. |
 | `MCP_BUYER_OAUTH_SERVICE_TOKEN` | Dedicated service credential for the pilot. Configure only its SHA-256 hash in `KASH_CONSUMER_MCP_SERVICE_HASH` on PHP. |
 

@@ -11,7 +11,7 @@ Les commandes de la caisse, ses autorisations, ses adresses de découverte OAuth
 
 ## Kash Nearby
 
-Le mode de préparation au catalogue ChatGPT utilise le même exécutable acheteur. Il s’active uniquement au démarrage d’une **instance dédiée** avec `MCP_BUYER_NEARBY=1`. Conserver le mode par défaut sur l’instance de l’annuaire général et du pilote. Le proxy réserve `nearby.kash.click/mcp` à la route interne `/mcp/nearby`. L’instance générale conserve `/mcp/buyer` et la carte de découverte du pilote. Chaque instance refuse la route de l’autre. Les [paquets de recette](release-catalogues.md) fixent ce choix au démarrage.
+Le mode de préparation au catalogue ChatGPT utilise le même exécutable acheteur. Il s’active uniquement au démarrage d’une **instance dédiée** avec `MCP_BUYER_NEARBY=1`. Conserver le mode par défaut sur l’instance de l’annuaire général et du pilote. Le [proxy](../ops/openai/README.md) réserve `nearby.kash.click/mcp` à la route interne `/mcp/nearby`. L’instance générale conserve `/mcp/buyer` et la carte de découverte du pilote. Chaque instance refuse la route de l’autre. Les [paquets de recette](release-catalogues.md) fixent ce choix au démarrage.
 
 Exemple de démarrage local dans une nouvelle fenêtre PowerShell sans identifiants, après compilation du projet
 

@@ -1,0 +1,4 @@
+* text eol=lf
+apache/* text eol=lf
+nginx/* text eol=lf
+tests/* text eol=lf

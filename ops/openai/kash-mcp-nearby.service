@@ -1,0 +1,23 @@
+[Unit]
+Description=Kash Nearby public MCP (reviewed shops and products)
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+User=kash-mcp-nearby
+WorkingDirectory=/opt/kash-mcp-nearby
+Environment=NODE_ENV=production
+Environment=MCP_BUYER_NEARBY=1
+Environment=MCP_BUYER_HOST=127.0.0.1
+Environment=MCP_BUYER_PORT=18789
+ExecStart=/usr/local/bin/node build/buyer.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -51,6 +51,12 @@ Après compilation, `node scripts/preview-merchant.mjs` produit un aperçu local
 
 Le contrôle par défaut est local. Pour comparer à nouveau les cinq services publics, utiliser séparément `npm run release:check -- --public`. Le contrôle lit la découverte, les guides publics et le modèle HTML statique, sans appel de type `tools/call`, sans envoi d’identifiant et sans modification de l’état distant. Il signalera un écart tant que la version publique du serveur commerçant diffère de la version à livrer. Un dernier argument facultatif permet d’écrire un nouveau relevé local dans un fichier inexistant. Ne jamais actualiser la référence automatiquement. Examiner l’écart par profil, puis faire valider les changements fonctionnels avant de modifier les attentes et leurs tests.
 
+## Catalogue Claude
+
+Le catalogue commerçant utilise `full` par défaut. Pour tester une instance dédiée à Claude, définir `MCP_KASH_MERCHANT_CATALOG=claude` et `MCP_LANG=en`, sans `MCP_KASH_IMPORT_TRIAL`. Le serveur refuse une langue ou un essai incompatibles. Ce choix est propre au processus. Garder `full` sur l’adresse historique et ne pas définir ce réglage sur Essentiel.
+
+La découverte compacte certaines descriptions, regroupe les consignes communes et omet les schémas de sortie. Elle conserve les 198 noms, les règles de validation des appels, les autorisations OAuth et les neuf vues. Le catalogue partenaire reste inchangé. Exécuter `npm run release:permissions` pour vérifier les deux modes avec les deux versions du protocole.
+
 ## Configuration et reprise
 
 Lancer les paquets avec `npm start` depuis leurs dossiers respectifs et fournir `MCP_LANG` selon le tableau. Les lanceurs acheteur et Nearby imposent le profil prévu et refusent un drapeau contradictoire. Le mode acheteur contrôlé ici est anonyme. Préserver la sélection Nearby, les processus séparés, les paramètres OAuth propres à chaque ressource, les ports et les règles de proxy existants. La traduction de l’adresse de Nearby vers sa route interne relève du proxy.

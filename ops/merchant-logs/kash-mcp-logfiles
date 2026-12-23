@@ -1,0 +1,77 @@
+#!/usr/bin/python3
+"""Check the two merchant log descriptors before rotation and after PM2 reopens them."""
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import time
+
+HOME = Path('/root/.pm2')
+LOGS = tuple(HOME / 'logs' / ('caisse-mcp-' + stream + '.log') for stream in ('out', 'error'))
+
+
+def identity(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino
+
+
+def daemon():
+    pid = int((HOME / 'pm2.pid').read_text(encoding='ascii').strip())
+    if pid < 2 or not (HOME / 'rpc.sock').is_socket():
+        raise RuntimeError('PM2 unavailable')
+    process = Path('/proc') / str(pid)
+    if process.stat().st_uid != 0:
+        raise RuntimeError('Unexpected PM2 owner')
+    return process
+
+
+def verify_files():
+    for path in LOGS:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0:
+            raise RuntimeError('Unexpected MCP log file')
+
+
+def attached(process):
+    current = {identity(f) for f in LOGS}
+    opened = set()
+    for fd in (process / 'fd').iterdir():
+        try:
+            target = os.readlink(fd)
+            if any(target.startswith(str(path) + '.') or target == str(path) + ' (deleted)' for path in LOGS):
+                return False
+            if target in (str(LOGS[0]), str(LOGS[1])):
+                opened.add(identity(fd))
+        except FileNotFoundError:
+            continue
+    return len(current) == 2 and opened == current
+
+
+def main(action):
+    verify_files()
+    process = daemon()
+    if action == 'reopen':
+        # The PM2 callback is asynchronous. Command success alone does not establish a handoff.
+        # logrotate.service enforces MemoryDenyWriteExecute. Only this CLI needs --jitless.
+        subprocess.run(['/usr/local/bin/node', '--jitless', '/usr/local/bin/pm2', 'reloadLogs'],
+                       check=True, timeout=20, cwd='/root', stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       env={'HOME': '/root', 'PM2_HOME': str(HOME),
+                            'PATH': '/usr/local/bin:/usr/bin:/bin'})
+        for _ in range(100):
+            if daemon() == process and attached(process):
+                return
+            time.sleep(0.1)
+    elif action == 'check' and attached(process):
+        return
+    raise RuntimeError('MCP log descriptors not confirmed')
+
+
+if __name__ == '__main__':
+    try:
+        if len(sys.argv) != 2 or sys.argv[1] not in ('check', 'reopen'):
+            raise RuntimeError('Expected check or reopen')
+        main(sys.argv[1])
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        sys.exit('Kash MCP log handoff failed (' + type(exc).__name__ + '). Check PM2 and current files.')

@@ -5,3 +5,9 @@
 .env
 /recette/
 /archives/
+# Local application drafts, verification material and audit exports
+/publication/*
+!/publication/CONTROLE-193-OUTILS-2026-12-18.csv
+!/publication/verify-merchant-permissions.mjs
+!/publication/compare-discovery.mjs
+!/publication/discovery-sandbox.mjs
