@@ -45,15 +45,17 @@ function readInventory() {
 }
 
 const normalize = rights => [...rights].sort().join(' ');
-function checkDeclaration(tool, row) {
-    const { name, annotations: hints, inputSchema: input, securitySchemes } = tool;
+function checkDeclaration(tool, row, mode) {
+    const { name, annotations: hints, inputSchema: input } = tool;
+    const securitySchemes = mode === 'claude' ? tool._meta.securitySchemes : tool.securitySchemes;
+    if (mode === 'claude') assert.equal(tool.securitySchemes, undefined, name);
     assert.deepEqual(securitySchemes.map(s => s.type), row.alternatives.map(() => 'oauth2'), name);
     assert.deepEqual(securitySchemes.map(s => normalize(s.scopes)).sort(), row.alternatives.map(normalize).sort(), name);
     assert.deepEqual(tool._meta.securitySchemes, securitySchemes, name);
     assert.equal(hints.readOnlyHint, row.effect === 'lecture', name);
     assert.equal(hints.destructiveHint, row.effect === 'modification ou action irréversible', name);
     assert.equal(hints.openWorldHint, row.outside === 'oui', name);
-    assert.equal(hints.idempotentHint, true, name);
+    assert.equal(hints.idempotentHint, mode === 'claude' && hints.readOnlyHint ? undefined : true, name);
 
     const flags = Object.keys(input.properties).filter(k => /^(confirm.*|apply)$/.test(k));
     const required = input.required ?? [];
@@ -79,6 +81,8 @@ function sample(schema) {
     if (schema.enum) return schema.enum[0];
     const variants = schema.anyOf ?? schema.oneOf;
     if (variants) return sample(variants[0]);
+    if (Array.isArray(schema.type)) return sample({ ...schema, type: schema.type[0] });
+    if (schema.type === 'string' && schema.format === 'date' && !schema.pattern) return '2026-03-01';
     switch (schema.type) {
         case 'object': return Object.fromEntries((schema.required ?? []).map(k => [k, sample(schema.properties[k])]));
         case 'array': return Array.from({ length: schema.minItems ?? 1 }, () => sample(schema.items));
@@ -164,12 +168,12 @@ function* missingApprovals() {
     yield ['timeline_create_event', {}, /idempotency_key/];
 }
 
-async function verify(t, version) {
+async function verify(t, version, mode) {
     const inventory = readInventory();
     const app = express();
     const env = process.env;
     try {
-        process.env = { ...env, MCP_KASH_IMPORT_TRIAL: '', MCP_KASH_MERCHANT_CATALOG: 'full', MCP_LANG: 'en',
+        process.env = { ...env, MCP_KASH_IMPORT_TRIAL: '', MCP_KASH_MERCHANT_CATALOG: mode, MCP_LANG: 'en',
             MCP_KASH_OAUTH_ISSUER: issuer, MCP_KASH_OAUTH_RESOURCE: resource, MCP_KASH_TRACE_DISCOVERY: '0',
             MCP_KASH_OAUTH_SERVICE_TOKEN: 'x'.repeat(64) };
         const { mountKashOAuthMcp } = await import('../src/support/kashOAuthMcp.ts');
@@ -226,7 +230,7 @@ async function verify(t, version) {
     assert.deepEqual(result.tools.map(tool => tool.name).sort(), [...inventory.keys()].sort());
     const inputs = new Map();
     for (const tool of result.tools) {
-        checkDeclaration(tool, inventory.get(tool.name));
+        checkDeclaration(tool, inventory.get(tool.name), mode);
         inputs.set(tool.name, example(tool));
     }
     const meta = await send(base + '/.well-known/oauth-protected-resource/mcp', { redirect: 'error' });
@@ -320,5 +324,8 @@ async function verify(t, version) {
 }
 
 for (const version of ['2025-11-25', '2026-07-28']) {
-    test('Hosted merchant permissions and confirmations for 198 tools / ' + version, t => verify(t, version));
+    for (const mode of ['full', 'claude']) {
+        test('Hosted merchant permissions and confirmations for 198 tools / ' + version + ' / ' + mode,
+            t => verify(t, version, mode));
+    }
 }
