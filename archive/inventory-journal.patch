@@ -26,7 +26,7 @@ diff --git a/src/tools/inventory.ts b/src/tools/inventory.ts
 +    as_of: timestamp, timezone: z.string(),
 -    stock_version: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),
  });
-
+ 
  export const inventoryTools = [
 @@ -82,7 +100,7 @@
              };
@@ -57,7 +57,7 @@ diff --git a/src/tools/inventory.ts b/src/tools/inventory.ts
 +            };
 +        }, { ...read, scopeAlternatives: [['reports.read', 'catalog.read'], ['reports.read', 'materials.read']] }),
  ];
-
+ 
  export function additionalInventoryScopes(name: string, args: unknown) {
      const input = args && typeof args === 'object' ? args : {};
 +    if (name === 'inventory_movements') {
@@ -76,7 +76,7 @@ diff --git a/src/tools/merchantWrites.ts b/src/tools/merchantWrites.ts
 +import { inventoryCountTools } from './inventoryCounts.js';
  import { productWriteAdditionalScopes, productWriteTools } from './productWrites.js';
  import { documentDispatchTools } from './documentDispatches.js';
-
+ 
 @@ -84,7 +85,7 @@
      ...operationsTools,
      ...webshopTools,
@@ -92,7 +92,7 @@ diff --git a/tests/stock.test.mjs b/tests/stock.test.mjs
 @@ -43,7 +43,7 @@
          return client;
      }
-
+ 
 +    const names = ['plu_get', 'stock_receive', 'product_list', 'inventory_balances', 'inventory_movements'];
 -    const names = ['plu_get', 'stock_receive', 'product_list', 'inventory_balances'];
      const legacy = await connect({ APIKEY: '0'.repeat(40) });
@@ -101,7 +101,7 @@ diff --git a/tests/stock.test.mjs b/tests/stock.test.mjs
 @@ -166,7 +166,7 @@
      assert.ok(!JSON.stringify(unavailable).includes(key));
  });
-
+ 
 +test('STDIO validates catalogue projections, stock filters and history coverage', async t => {
 -test('STDIO validates catalogue projections, stock filters and current balances', async t => {
      const { legacy, client, calls, key, reply } = await setup(t);
@@ -241,7 +241,7 @@ diff --git a/tests/catalog-writes-e2e.mjs b/tests/catalog-writes-e2e.mjs
 @@ -42,7 +42,16 @@
      assert.equal(dependencies.data.can_archive, true);
      await apply('product_archive', { product_id, expected_version: dependencies.data.version });
-
+ 
 +    const line = { product_id: 200, unit_id: 1, quantity: '12' };
 +    const plan = await call('inventory_count_preview', { lines: [line] });
 +    assert.equal(plan.data.lines[0].delta, '0.50');
