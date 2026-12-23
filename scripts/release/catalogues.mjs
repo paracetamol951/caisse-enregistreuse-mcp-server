@@ -25,7 +25,7 @@ const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('
 const clientInfo = { name: 'kash-release-check', version: '1.0.0' };
 export const reference = () => JSON.parse(readFileSync(new URL('./reference.json', import.meta.url), 'utf8'));
 
-function rpcFor(url, version) {
+export function rpcFor(url, version) {
     const modern = version === protocols[1];
     let id = 0;
     return async (method, args = {}) => {
@@ -119,7 +119,7 @@ async function inspectWidget(rpc, pages, profile, widgetUri) {
     return { [widgetUri]: sha([page, contents]) };
 }
 
-export async function inspect(name, base, version) {
+export async function inspect(name, base, version, onTools) {
     const spec = profiles[name];
     if (base !== null) assert.match(base, /^http:\/\/127\.0\.0\.1:[0-9]+$/);
     const rpc = rpcFor(base === null ? spec.url : base + spec.route, version);
@@ -129,6 +129,7 @@ export async function inspect(name, base, version) {
     if (!modern) assert.equal(info.protocolVersion, version);
     const list = await rpc('tools/list');
     assert(!list.nextCursor, name + ' should fit in one page');
+    onTools?.(name, version, list.tools);
     const catalog = inspectTools(name, list.tools);
     const guides = {};
     let widgets;
@@ -165,7 +166,7 @@ export function verify(actual, expected) {
     if (different.length) throw Error(different.length + ' contract differences: ' + different.slice(0, 20).join(', '));
 }
 
-export async function capture(bases = null) {
+export async function capture(bases = null, onTools) {
     const output = {};
     for (const [name, meta] of Object.entries(profiles)) {
         output[name] = {};
@@ -173,7 +174,7 @@ export async function capture(bases = null) {
         if (bases !== null) assert(base, 'Missing local server ' + name);
         for (const version of protocols) {
             try {
-                const data = await inspect(name, base, version);
+                const data = await inspect(name, base, version, onTools);
                 output[name][version] = data;
                 console.error(name, version, data.count, 'tools,', Object.keys(data.guides).length, 'guides' + (data.widgets ? ', 1 widget' : ''));
             } catch (e) { throw new Error(name + ' ' + version + ': ' + e.message, { cause: e }); }

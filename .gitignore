@@ -11,3 +11,5 @@
 !/publication/verify-merchant-permissions.mjs
 !/publication/compare-discovery.mjs
 !/publication/discovery-sandbox.mjs
+# Optional local checkout of the PHP documentation
+/.mcp-help.local.json

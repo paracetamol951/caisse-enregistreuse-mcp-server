@@ -57,6 +57,38 @@ Le catalogue commerçant utilise `full` par défaut. Pour tester une instance d�
 
 La découverte compacte certaines descriptions, regroupe les consignes communes et omet les schémas de sortie. Elle conserve les 198 noms, les règles de validation des appels, les autorisations OAuth et les neuf vues. Le catalogue partenaire reste inchangé. Exécuter `npm run release:permissions` pour vérifier les deux modes avec les deux versions du protocole.
 
+## Vérification documentaire
+
+Depuis le dépôt Node, lancer `npm run docs:check` pour reconstruire les serveurs et contrôler uniquement la documentation. Le test fait aussi partie de `npm test` et de la recette Docker. Une erreur interrompt `npm run release:build` avant la création des paquets. Le contrôle lance des processus locaux avec une configuration fictive. Il lit la découverte et les ressources sans appeler d’outil métier, se connecter à une caisse ou publier de fichier.
+
+### Relier la copie locale du site
+
+Pour vérifier les pages de Kash.click, indiquer la racine de la copie PHP 8.5. Le chemin peut être fourni ponctuellement ou mémorisé sur le poste.
+
+```powershell
+npm.cmd run docs:check -- --site-dir D:/chemin/vers/Kash.click
+```
+
+Pour les contrôles suivants, définir `KASH_HELP_DIR` ou créer à la racine de ce dépôt un fichier `.mcp-help.local.json` ignoré par Git.
+
+```json
+{"siteDir":"D:/chemin/vers/Kash.click"}
+```
+
+L’argument est prioritaire sur la variable, puis sur le fichier local. Un chemin configuré mais invalide fait échouer le contrôle. Sous Windows, PHP est recherché dans `C:/php8.5.12/php.exe`. Ailleurs, le contrôle utilise `php`. La variable `KASH_PHP_BINARY` permet de désigner un autre exécutable PHP 8.5 avec l’extension DOM.
+
+### Couverture
+
+- Sur chaque push et demande de fusion, [GitHub Actions](../.github/workflows/mcp-documentation.yml) vérifie la copie Git seule, comme la recette Docker. Le contrôle compare les cinq catalogues compilés à la référence des deux protocoles, vérifie les tableaux du README et des guides de livraison et d’Essentiel, les noms et arguments des exemples du guide acheteur, ainsi que les fiches du registre. Les tests de guides et de la variante Claude complètent ce contrôle.
+- [Les empreintes documentaires](../scripts/release/help-reviewed.json) suivent chaque définition d’outil, y compris les traductions de Marchand, du partenaire et d’Essentiel et les outils du pilote acheteur. Un changement de droit ou de paramètre peut donc faire échouer le contrôle même si le nombre d’outils reste identique et que la référence de livraison a été actualisée.
+- Avec le site relié, le contrôle vérifie aussi le catalogue IA, les fiches Marchand et Essentiel, puis le rendu français et anglais des huit pages MCP, Claude et ChatGPT. Il contrôle notamment les liens, les droits, les confirmations, les illustrations, les exemples JSON du partenaire, les services Nearby et la distinction entre accès public et pilote. Il compare les copies françaises HTML et Markdown aux pages sources. Sans copie du site, le journal indique explicitement que ce rendu a été omis.
+
+### Traiter un écart
+
+1. Repérer le profil, l’outil ou le fichier indiqué dans le journal. Par exemple, `/merchant/order_transition` invite à relire les deux langues de la fiche et ses confirmations. Corriger le serveur si la modification était accidentelle.
+2. Pour une évolution voulue, adapter les guides, les exemples et les tests concernés. Vérifier le sens des textes et des prompts à la main. Depuis le site, régénérer uniquement les copies MCP si nécessaire avec `C:/php8.5.12/php.exe -d short_open_tag=1 scripts/sync-api-help.php --mcp-only --write`, puis relire les différences.
+3. Valider séparément toute évolution du contrat de livraison selon les critères ci-dessus. Après revue des guides, lancer `npm run docs:check -- --record-review` avec le site relié. Cette option exige la réussite des autres contrôles et réécrit uniquement les empreintes documentaires. Examiner le diff et relancer `npm run docs:check` sans option. Aucune commande de contrôle ne valide, ne publie ni ne déploie les modifications.
+
 ## Configuration et reprise
 
 Lancer les paquets avec `npm start` depuis leurs dossiers respectifs et fournir `MCP_LANG` selon le tableau. Les lanceurs acheteur et Nearby imposent le profil prévu et refusent un drapeau contradictoire. Le mode acheteur contrôlé ici est anonyme. Préserver la sélection Nearby, les processus séparés, les paramètres OAuth propres à chaque ressource, les ports et les règles de proxy existants. La traduction de l’adresse de Nearby vers sa route interne relève du proxy.

@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.json",
+    "docs:check": "npm run build && node scripts/check-help.mjs",
+    "prerelease:build": "npm run docs:check",
     "release:build": "node scripts/release/build.mjs",
     "release:check": "node scripts/release/check.mjs",
     "release:permissions": "node --import tsx --test publication/verify-merchant-permissions.mjs",

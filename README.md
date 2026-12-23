@@ -17,6 +17,8 @@ Copy the **full URL** for your role into your MCP client. [mcp.kash.click](https
 | Role and task | Hosted MCP URL | Access | Tools in this build |
 | --- | --- | --- | --- |
 | [Merchant · Manage my business](#merchant-connection) | `https://mcp.kash.click/mcp` | Merchant OAuth for one shop | 198, including the hosted mailbox and five read-only analyses |
+| [Kash Essentiel](doc/kash-essentiel.md) | `https://mcp-essentiel.kash.click/mcp` | Merchant OAuth, read only | 17 tools, including 9 dashboard views |
+| [Kash Nearby](doc/buyer-mcp.md#kash-nearby) | `https://nearby.kash.click/mcp` | Public, selected shops and physical goods by town | 5 public tools |
 | [Partner · Connect my application](#partner-application-tools) | `https://mcp.kash.click/mcp/partner` | Registered partner app with merchant consent and token exchange | 10 tools for the application’s shop and environment |
 | [Shopper · Find a shop or prepare a cart](#buyer-service) | `https://mcp.kash.click/mcp/buyer` | Public browsing in France, with optional shopper OAuth at participating shops | 5 public tools, 13 in total with the pilot enabled |
 
@@ -522,6 +524,8 @@ node scripts/sync-mcp-discovery.mjs --site-dir /path/to/Kash.click
 Append `--write` to refresh those files. In the PHP checkout, regenerate the API index with `node scripts/sync-api-catalog.mjs --write --mcp-dir /path/to/caisse-enregistreuse-mcp-server` and run `php tests/llms_full_test.php` with PHP 8.5. These commands do not publish registry entries. Discovery depends on client support.
 
 ### Verify a checkout
+
+The [documentation check](doc/release-catalogues.md#vérification-documentaire) runs with `npm test`, before `npm run release:build` and on pull requests and pushes. Run `npm run docs:check` to check only discovery and documentation. Use `npm run docs:check -- --site-dir /path/to/Kash.click` to also check both languages of the PHP help site and the French exports.
 
 | Command | What it checks |
 | --- | --- |

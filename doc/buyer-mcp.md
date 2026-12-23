@@ -1,6 +1,6 @@
 # MCP acheteur de Kash.click · annuaire, catalogues et connexion
 
-Le projet produit deux processus HTTP indépendants. Le transport MCP sans état de l’acheteur est défini dans [mcpHttp.ts](../src/support/mcpHttp.ts). Chaque processus enregistre ses propres routes et outils. Le démarrage de l'un ne lance pas l'autre.
+Les accès acheteur et commerçant utilisent des processus HTTP indépendants. Le transport MCP sans état de l’acheteur est défini dans [mcpHttp.ts](../src/support/mcpHttp.ts). Chaque processus enregistre ses propres routes et outils. Le démarrage de l'un ne lance pas l'autre.
 
 | Service | Commande après compilation | Port par défaut | Routes MCP |
 |---|---|---|---|

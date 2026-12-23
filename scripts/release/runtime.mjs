@@ -9,6 +9,11 @@ export const entries = { merchant: 'index', essential: 'essential', buyer: 'buye
 export const runtimeNames = Object.keys(entries);
 const pkg = json('package.json');
 
+export function releaseMetadata(profile) {
+    return profile === 'essential' ? { name: 'kash-essentiel', version: '1.0.0-rc.1' }
+        : { name: 'kash-' + profile, version: pkg.version };
+}
+
 export function compile(profile, dest) {
     if (!Object.hasOwn(entries, profile) || fs.existsSync(dest)) throw Error('Expected a known profile and new directory');
     const entry = entries[profile];
@@ -38,8 +43,7 @@ export function compile(profile, dest) {
 
     // Only the runtime dependencies belong in each standalone package.
     const lock = json('package-lock.json');
-    const metadata = profile === 'essential' ? { name: 'kash-essentiel', version: '1.0.0-rc.1' }
-        : { name: 'kash-' + profile, version: pkg.version };
+    const metadata = releaseMetadata(profile);
     const start = entry === 'buyer' ? 'node start.mjs' : 'node build/' + entry + '.js';
     const manifest = { ...metadata, private: true, type: 'module', scripts: { start },
         engines: pkg.engines, dependencies: pkg.dependencies, overrides: pkg.overrides };
